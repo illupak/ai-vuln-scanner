@@ -57,6 +57,8 @@ class Response:
 
 
 def _retry_on(statuses: tuple[int, ...]) -> Retry:
+    # 500 is intentionally NOT in the retry list. SQLi detection wants to
+    # see the 500 response body, not have urllib3 burn three attempts.
     return Retry(
         total=3,
         connect=3,
@@ -68,15 +70,19 @@ def _retry_on(statuses: tuple[int, ...]) -> Retry:
     )
 
 
-def build_session(settings: Settings | None = None) -> requests.Session:
-    """Build a requests.Session configured from (load_settings if None)."""
+def build_session(settings: Settings | None = None,
+                  retry_statuses: tuple[int, ...] = (429, 502, 503, 504)) -> requests.Session:
+    """Build a requests.Session configured from (load_settings if None).
+
+    retry_statuses lets callers (e.g. SQLi) opt out of 500 retries.
+    """
     settings = settings or load_settings()
     session = requests.Session()
     session.headers.update(
         {"User-Agent": DEFAULT_USER_AGENT, "Accept": "*/*", "Accept-Language": "en"}
     )
     session.verify = settings.http_verify_tls
-    retry = _retry_on((429, 500, 502, 503, 504))
+    retry = _retry_on(retry_statuses)
     adapter = HTTPAdapter(max_retries=retry, pool_connections=10, pool_maxsize=20)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
@@ -87,15 +93,22 @@ def grab(
     url: str,
     session: requests.Session | None = None,
     settings: Settings | None = None,
+    raise_for_status: bool = True,
     **kwargs,
 ) -> Response:
-    """Fetch a URL and return a normalized Response. Raises on HTTP error
-    unless raise_for_status=False. On network failure, raises requests.RequestException."""
+    """Fetch a URL and return a normalized Response.
+
+    When raise_for_status is True (default), raises requests.HTTPError on
+    4xx/5xx so callers can fall through cleanly. Detectors that *want* to
+    see error pages (e.g. SQLi, where 500 + DB error body is the signal)
+    pass raise_for_status=False.
+    """
     settings = settings or load_settings()
     session = session or build_session(settings)
     kwargs.setdefault("timeout", settings.http_timeout)
     response = session.get(url, **kwargs)
-    response.raise_for_status()
+    if raise_for_status:
+        response.raise_for_status()
     return Response.from_requests(response)
 
 

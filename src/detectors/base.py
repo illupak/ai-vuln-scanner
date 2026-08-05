@@ -40,7 +40,11 @@ class Detector(ABC):
 
     # -------- shared helpers -------------------------------------------------
     def fetch(self, url: str, **kwargs) -> Response | None:
-        """GET a URL via the shared client; returns None on network failure."""
+        """GET a URL via the shared client; returns None on network failure.
+
+        Pass-through kwargs are forwarded to grab(). Set raise_for_status=False
+        when you want to inspect error response bodies (e.g. SQLi detection).
+        """
         try:
             return grab(url, session=self.session, settings=self.settings, **kwargs)
         except requests.RequestException:

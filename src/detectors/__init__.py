@@ -10,6 +10,7 @@ from src.detectors.registry import (
 # Importing detector modules triggers their @register decorators, populating
 # the registry at package import time.
 from src.detectors import xss  # noqa: E402,F401
+from src.detectors import sqli  # noqa: E402,F401
 
 __all__ = [
     "Detector",
