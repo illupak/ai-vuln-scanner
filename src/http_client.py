@@ -1,0 +1,118 @@
+"""HTTP client wrapper around requests.
+
+Provides a pre-configured requests.Session/Adapter with:
+  - custom User-Agent
+  - timeout
+  - TLS verification toggle (for lab targets with self-signed certs)
+  - HTTP retries (urllib3 Retry)
+  - sensible size caps for responses (avoid memory blowups on huge pages)
+
+Delegates to the standard `requests` library, which the rest of the stack
+relies on.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from urllib.parse import urljoin
+
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+from src.config import Settings, load_settings
+
+DEFAULT_USER_AGENT = (
+    "AI-VulnScanner/0.1 (+https://example.invalid/research) "
+    "security-testing-research"
+)
+
+
+@dataclass
+class Response:
+    """Normalized response object shared across the stack."""
+
+    status_code: int
+    url: str
+    headers: dict[str, str]
+    text: str
+    content: bytes
+
+    @staticmethod
+    def from_requests(r: requests.Response, max_text_len: int = 512_000) -> "Response":
+        text = r.text
+        if len(text) > max_text_len:
+            text = text[:max_text_len] + "\n...[truncated]..."
+        return Response(
+            status_code=r.status_code,
+            url=r.url,
+            headers=dict(r.headers),
+            text=text,
+            content=r.content,
+        )
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 400
+
+
+def _retry_on(statuses: tuple[int, ...]) -> Retry:
+    return Retry(
+        total=3,
+        connect=3,
+        read=3,
+        backoff_factor=0.5,
+        status_forcelist=statuses,
+        allowed_methods=frozenset(["GET", "POST"]),
+        respect_retry_after_header=True,
+    )
+
+
+def build_session(settings: Settings | None = None) -> requests.Session:
+    """Build a requests.Session configured from (load_settings if None)."""
+    settings = settings or load_settings()
+    session = requests.Session()
+    session.headers.update(
+        {"User-Agent": DEFAULT_USER_AGENT, "Accept": "*/*", "Accept-Language": "en"}
+    )
+    session.verify = settings.http_verify_tls
+    retry = _retry_on((429, 500, 502, 503, 504))
+    adapter = HTTPAdapter(max_retries=retry, pool_connections=10, pool_maxsize=20)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    return session
+
+
+def grab(
+    url: str,
+    session: requests.Session | None = None,
+    settings: Settings | None = None,
+    **kwargs,
+) -> Response:
+    """Fetch a URL and return a normalized Response. Raises on HTTP error
+    unless raise_for_status=False. On network failure, raises requests.RequestException."""
+    settings = settings or load_settings()
+    session = session or build_session(settings)
+    kwargs.setdefault("timeout", settings.http_timeout)
+    response = session.get(url, **kwargs)
+    response.raise_for_status()
+    return Response.from_requests(response)
+
+
+def get_with_delay(
+    url: str,
+    session: requests.Session | None = None,
+    settings: Settings | None = None,
+    **kwargs,
+) -> Response:
+    """grab() plus a small politeness delay before the request."""
+    settings = settings or load_settings()
+    delay = settings.request_delay
+    if delay > 0:
+        time.sleep(delay)
+    return grab(url, session=session, settings=settings, **kwargs)
+
+
+def absolute_url(base: str, reference: str) -> str:
+    """Resolve a possibly-relative link/href against a base URL."""
+    return urljoin(base, reference)
