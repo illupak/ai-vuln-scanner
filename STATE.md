@@ -30,17 +30,24 @@
   - T1.5 CLI: `src/cli.py` — subcommands scan/report/crawl, `--version`, config load, authorization gate wired. 35 tests total.
 - NOTE: `src/cli` package dir removed (shadowed `src/cli.py`); cli is a module now. Entry point: `ai-vuln-scan = src.cli:main` in pyproject.
 
-## Next step (Session 2 — Crawling)
-- T2.1: `src/crawler.py` — BeautifulSoup BFS crawler (same-origin links + forms, depth limit, dedupe, robots.txt awareness) + tests with local fixture HTML.
-- T2.2: `src/ffuf_runner.py` — ffuf subprocess wrapper, JSON output parsing into endpoint objects, tests with mocked subprocess.
-- T2.3: `src/models.py` (Endpoint dataclass) + `src/storage.py` (JSON persistence) + tests.
-- T2.4: crawl orchestration — `python -m src.cli crawl <url>` writes `output/crawl_<ts>.json` + summary.
+## Next step (Session 3 — Detection)
+- T3.1: `src/vuln_models.py` (Finding dataclass) + `src/detectors/base.py` (Detector protocol) + `src/detectors/registry.py`.
+- T3.2: XSS detector — reflection of sentinels + payload reflection in HTML.
+- T3.3: SQLi detector — error-string + boolean/UNION heuristics (safe, non-destructive).
+- T3.4: IDOR detector — numeric-id traversal (1, 2, 3 vs 100, 101) response-shape diff.
+- T3.5: SSRF detector — out-of-band URL params with canary host, blocked response probe.
+- T3.6: detection engine orchestration — feeds endpoints + findings to AI analyzer + writes `output/findings_<ts>.json`.
 
-## How to verify Session 1 (user)
+## How to verify Session 2 (user)
 ```bash
 cd /home/illupak/Projects/AI-Powered-tool && source .venv/bin/activate
-pytest -q            # expect 35 passed
-python -m src.cli --help
-printf 'yes\n' | python -m src.cli scan http://192.168.1.10:8080/   # proceeds
-printf 'no\n'  | python -m src.cli scan http://example.com          # aborts exit 1
+pytest -q                       # 61 passed
+git log --oneline | head -4     # scaffold, config, http_client, url_utils, cli, STATE1, crawler, ffuf, models, orchestrator
 ```
+
+## Session 2 details
+- T2.1 crawler (commit on master): `src/crawler.py` — BeautifulSoup BFS, depth cap, robots.txt Disallow prefix, same-host scope, form parsing, query-variant dedupe. 11 tests.
+- T2.2 ffuf runner: `src/ffuf_runner.py` — subprocess wrapper, JSON parse → `FfufHit` dataclass, FfufError on missing binary / wordlist / parse / timeout / empty output. 10 tests.
+- T2.3 endpoint model: `src/models.py` — frozen `Endpoint` dataclass + `DiscoverySource` enum; round-trip JSON via `to_dict`/`from_dict`. 2 tests.
+- T2.4 orchestrator: `src/orchestrator.py` — `CrawlOrchestrator.run()` merges crawler + ffuf hits into `Endpoint` list, `save_results()` writes JSON. `wordlists/common.txt` shipped. `Settings.ffuf_path` env-tunable. 3 tests.
+- 61/61 tests passing at end of session. Commits: master has scaffold + S1 + T2.1 + T2.2 + T2.3 + T2.4.
