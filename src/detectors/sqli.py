@@ -60,6 +60,7 @@ SQL_ERROR_SIGNATURES: tuple[str, ...] = (
     "psycopg2.errors",
     "mysqldb",
     "jdbc.sqle",
+    "operationalerror",
 )
 
 

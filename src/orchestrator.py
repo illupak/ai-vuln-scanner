@@ -10,7 +10,26 @@ from src.crawler import Crawler, CrawlConfig
 from src.ffuf_runner import run_ffuf, FfufOptions, hits_to_urls
 from src.models import Endpoint, DiscoverySource
 
+ENDPOINTS_SCHEMA_VERSION = "1.0"
+
 log = logging.getLogger(__name__)
+
+
+def load_endpoints(path: str | Path) -> list[Endpoint]:
+    """Load endpoints from a JSON file produced by `save_results`.
+
+    Accepts both the wrapped format `{endpoints: [...]}` (current) and the
+    legacy bare-list format `[...]` (pre-T3.6) so old test fixtures still
+    load.
+    """
+    raw = json.loads(Path(path).read_text())
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict) and "endpoints" in raw:
+        items = raw["endpoints"]
+    else:
+        raise ValueError(f"unrecognized endpoint file shape: {path}")
+    return [Endpoint.from_dict(item) for item in items]
 
 class CrawlOrchestrator:
     def __init__(self, settings: Settings):
@@ -56,10 +75,18 @@ class CrawlOrchestrator:
         return list(endpoints.values())
 
     def save_results(self, endpoints: list[Endpoint], out_path: str | Path):
-        """Save endpoints to JSON."""
+        """Save endpoints to JSON wrapped with a schema_version header."""
         p = Path(out_path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        data = [e.to_dict() for e in endpoints]
+        payload = {
+            "schema_version": ENDPOINTS_SCHEMA_VERSION,
+            "endpoint_count": len(endpoints),
+            "endpoints": [e.to_dict() for e in endpoints],
+        }
         with open(p, "w") as f:
-            json.dump(data, f, indent=2)
+            json.dump(payload, f, indent=2)
         log.info("saved %d endpoints to %s", len(endpoints), out_path)
+
+    def load_results(self, in_path: str | Path) -> list[Endpoint]:
+        """Load endpoints previously saved by `save_results`."""
+        return load_endpoints(in_path)

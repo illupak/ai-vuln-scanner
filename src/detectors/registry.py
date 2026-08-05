@@ -30,9 +30,22 @@ def get_detector_class(category: str) -> type[Detector] | None:
 
 
 def build_detectors(settings: Settings | None = None,
-                    session: requests.Session | None = None) -> dict[str, Detector]:
-    """Instantiate one detector per registered category."""
+                    session: requests.Session | None = None,
+                    categories: list[str] | None = None) -> dict[str, Detector]:
+    """Instantiate one detector per registered category.
+
+    If `categories` is given, only those categories are instantiated; this
+    is how the detection engine lets callers scope to a subset (e.g.
+    "only run XSS" for quick smoke tests).
+    """
+    if categories is None:
+        requested = sorted(_REGISTRY.keys())
+    else:
+        unknown = [c for c in categories if c not in _REGISTRY]
+        if unknown:
+            raise ValueError(f"unknown detector categories: {unknown}")
+        requested = sorted(categories)
     return {
         cat: cls(settings=settings, session=session)
-        for cat, cls in sorted(_REGISTRY.items())
+        for cat, cls in ((c, _REGISTRY[c]) for c in requested)
     }
