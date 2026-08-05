@@ -1,53 +1,107 @@
-# PROJECT STATE — AI-Powered Web Vuln Scanner & Pentesting Assistant
+# AI-Powered Pentest Tool — State Handoff
 
-> Read this file FIRST on every session resume. It is the canonical handoff point.
+## Status: Session 3 complete. Session 4 (AI providers) ready to begin.
 
-## Project
-- Goal: CLI tool — input URL → crawl endpoints (ffuf + custom) → detect vulns (XSS/SQLi/IDOR/SSRF) → AI analyze (FP reduction, payload suggestions, mutation) → auto PDF pentest report with CVSS-like scoring.
-- Folder: `/home/illupak/Projects/AI-Powered-tool/`
-- Plan: `.hermes/plans/2026-08-06_012629-web-vuln-scanner.md`
-- Active todo list lives in the Hermes `todo` tool (not a file).
-- Memory holds project facts + session protocol (auto-injected each session).
+---
 
-## Decisions (locked)
-- ffuf as subprocess for bruteforcing endpoints.
-- Target scope: any URL BUT with ownership confirmation prompt before scanning.
-- Authorized testing of own targets only. Confirmed.
-- AI: provider-agnostic multi-provider — OpenAI / Anthropic / Ollama adapters, each with own key + active endpoint, swappable. Degraded mode (no AI) must work.
-- Assumed context budget: ~40k tokens/session. Small verifiable steps.
+## Test count (after S3)
+- Total: 102 / 102 passing
+- Session-3 additions: 30 new tests (8 base + 7 xss + 6 sqli + 5 idor + 5 ssrf + 8 detection_engine, minus 1 orchestrator adjustment)
 
-## Open questions (need answers during build)
-1. PDF lib: reportlab (installed, richer) vs fpdf2. Default: reportlab.
-2. ffuf wordlist: ship `wordlists/common.txt` (10 entries) + allow custom. Default: yes.
-3. Local test target: build self-contained vulnerable Flask fixture in `lab/` (recommended) vs use VM (DC01/Juice Shop/DVWA). Default: build `lab/`.
+## What's built
 
-## Progress
-- Session 1 (Foundation) COMPLETE — 35/35 tests pass, all committed.
-  - T1.1 scaffold: venv (.venv), deps (requests/bs4/dotenv/reportlab/pytest), git repo, pyproject, README, .env.example, wordlists/common.txt. Commit 19fc09d.
-  - T1.2 config: `src/config.py` + tests (provider validation, bool/float parsing). 6 tests.
-  - T1.3 http client: `src/http_client.py` + tests (normalized Response, truncation, delay, retries). Local fixture server.
-  - T1.4 url utils: `src/url_utils.py` + tests (normalize, scheme checks, authz gate).
-  - T1.5 CLI: `src/cli.py` — subcommands scan/report/crawl, `--version`, config load, authorization gate wired. 35 tests total.
-- NOTE: `src/cli` package dir removed (shadowed `src/cli.py`); cli is a module now. Entry point: `ai-vuln-scan = src.cli:main` in pyproject.
+### Session 1 (Scaffold) — done
+- Python 3.13 venv, project structure (`src/`, `tests/`, `wordlists/`), pyproject + ruff + pytest.
+- `src/config.py`: env-driven `Settings`.
+- `src/http_client.py`: shared `grab()` with retry adapter, politeness delay, TLS toggle.
+- `src/url_utils.py` + ownership confirmation prompt.
+- CLI skeleton with subcommands.
 
-## Next step (Session 3 — Detection)
-- T3.1: `src/vuln_models.py` (Finding dataclass) + `src/detectors/base.py` (Detector protocol) + `src/detectors/registry.py`.
-- T3.2: XSS detector — reflection of sentinels + payload reflection in HTML.
-- T3.3: SQLi detector — error-string + boolean/UNION heuristics (safe, non-destructive).
-- T3.4: IDOR detector — numeric-id traversal (1, 2, 3 vs 100, 101) response-shape diff.
-- T3.5: SSRF detector — out-of-band URL params with canary host, blocked response probe.
-- T3.6: detection engine orchestration — feeds endpoints + findings to AI analyzer + writes `output/findings_<ts>.json`.
+### Session 2 (Discovery) — done
+- `src/models.py`: `Endpoint`, `DiscoverySource`.
+- `src/crawler.py`: BeautifulSoup BFS with form extraction.
+- `src/ffuf_runner.py`: subprocess wrapper for `ffuf`.
+- `src/orchestrator.py`: `CrawlOrchestrator.run()` (crawler + optional ffuf).
+  - **Wrapped save format (post-T3.6):** `{schema_version, endpoint_count, endpoints: [...]}`.
+  - New helpers: `load_endpoints(path)` (handles wrapped + legacy bare-list), `ENDPOINTS_SCHEMA_VERSION = "1.0"`.
 
-## How to verify Session 2 (user)
-```bash
-cd /home/illupak/Projects/AI-Powered-tool && source .venv/bin/activate
-pytest -q                       # 61 passed
-git log --oneline | head -4     # scaffold, config, http_client, url_utils, cli, STATE1, crawler, ffuf, models, orchestrator
+### Session 3 (Detection) — done
+- `src/vuln_models.py`: `Finding` dataclass with `to_dict` / `from_dict`.
+- `src/detectors/` package:
+  - `base.py`: `Detector` ABC + categories `XSS / SQLI / IDOR / SSRF` + `build_session` helper.
+  - `registry.py`: `@register` decorator + `build_detectors(settings, session=None, categories=None)`.
+  - `xss.py`: reflected-XSS via probe-then-payload.
+  - `sqli.py`: error-based with baseline diffing, custom no-500-retry session.
+  - `idor.py`: ID-heuristic parameter sweep, resource-response comparison.
+  - `ssrf.py`: loopback callback injection + token echo.
+- `src/detection_engine.py`:
+  - `run_detection(endpoints, settings, categories)`
+  - `_dedupe(findings)`: keep highest-confidence per `(category, url, param)`.
+  - `run_detection_from_file(...)`: end-to-end → `findings.json`.
+  - `summarize(report)`: human one-liner.
+  - Diagnostic findings on detector crash (engine never dies).
+
+## Output produced
+- **endpoints.json** (wrapped): `{schema_version, endpoint_count, endpoints: [...]}` — generated by orchestrator.
+- **findings.json**: `{schema_version, endpoints_schema_version, endpoint_count, finding_count, findings: [...]}` — generated by detection engine.
+
+## Session 4 plan (AI providers)
+
+### T4.1 — AI provider protocol + factory
+- New file `src/ai_providers/base.py`: abstract `AIProvider` with `complete(prompt, *, json_mode=False, temperature=0.2) -> str`.
+- New file `src/ai_providers/registry.py`: `get_provider(name: str) -> AIProvider`.
+- Provider selection via `Settings.ai_provider` (`openai` / `anthropic` / `ollama`); factory returns None-safe stub when no key configured (so engine works offline).
+
+### T4.2 — OpenAI adapter
+- `src/ai_providers/openai_provider.py` using `openai` SDK (>=1.x).
+- Reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` from Settings.
+- JSON-mode flag forwards to response_format.
+
+### T4.3 — Anthropic adapter
+- `src/ai_providers/anthropic_provider.py` using `anthropic` SDK.
+- Reads `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`.
+
+### T4.4 — Ollama adapter
+- `src/ai_providers/ollama_provider.py` using `requests` to local `http://localhost:11434/api/generate`.
+- Reads `OLLAMA_BASE_URL`, `OLLAMA_MODEL`.
+
+### T4.5 — False-positive analyzer
+- `src/ai_providers/analyzer.py`: `analyze_findings(findings, provider) -> findings_with_ai_metadata`.
+- Prompt template asks the model: per-finding confidence adjustment, FP reason, exploitability assessment.
+- Provider-agnostic: takes any `AIProvider`.
+
+### T4.6 — Payload mutation
+- `src/ai_providers/mutator.py`: `mutate_payload(category, payload, provider) -> list[str]`.
+- Asks model for WAF-bypassing variants of an existing payload.
+
+## Files to create (S4)
+```
+src/ai_providers/__init__.py
+src/ai_providers/base.py
+src/ai_providers/registry.py
+src/ai_providers/openai_provider.py
+src/ai_providers/anthropic_provider.py
+src/ai_providers/ollama_provider.py
+src/ai_providers/analyzer.py
+src/ai_providers/mutator.py
+tests/test_ai_base.py
+tests/test_ai_registry.py
+tests/test_ai_openai.py
+tests/test_ai_anthropic.py
+tests/test_ai_ollama.py
+tests/test_ai_analyzer.py
+tests/test_ai_mutator.py
 ```
 
-## Session 2 details
-- T2.1 crawler (commit on master): `src/crawler.py` — BeautifulSoup BFS, depth cap, robots.txt Disallow prefix, same-host scope, form parsing, query-variant dedupe. 11 tests.
-- T2.2 ffuf runner: `src/ffuf_runner.py` — subprocess wrapper, JSON parse → `FfufHit` dataclass, FfufError on missing binary / wordlist / parse / timeout / empty output. 10 tests.
-- T2.3 endpoint model: `src/models.py` — frozen `Endpoint` dataclass + `DiscoverySource` enum; round-trip JSON via `to_dict`/`from_dict`. 2 tests.
-- T2.4 orchestrator: `src/orchestrator.py` — `CrawlOrchestrator.run()` merges crawler + ffuf hits into `Endpoint` list, `save_results()` writes JSON. `wordlists/common.txt` shipped. `Settings.ffuf_path` env-tunable. 3 tests.
-- 61/61 tests passing at end of session. Commits: master has scaffold + S1 + T2.1 + T2.2 + T2.3 + T2.4.
+## Conventions carried forward
+- Detector helpers prefixed with `_` are private static/instance methods (use `# type: ignore[attr-defined]` in tests).
+- Operator-precedence trap: `resp.ok or A and B` ≠ `(resp.ok or A) and B`; use parentheses.
+- The retry adapter by default treats 5xx as retryable. SQLi needs no-retry-on-500, hence the per-detector custom session.
+- IDOR is opt-in only (it's a more sensitive detector that usually requires auth context).
+- SSRF callback URL must be controlled by the operator; never point at third-party hosts.
+
+## Resume instructions
+1. Read this STATE.md.
+2. `cd /home/illupak/Projects/AI-Powered-tool && source .venv/bin/activate`
+3. `python -m pytest -q` — should report 102 passing.
+4. Begin T4.1 with the protocol + factory.
