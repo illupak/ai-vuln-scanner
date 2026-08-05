@@ -1,0 +1,60 @@
+"""Detector base class and categorical constants."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+import requests
+
+from src.config import Settings, load_settings
+from src.http_client import Response, build_session, grab
+from src.models import Endpoint
+from src.vuln_models import Finding
+
+# Canonical category ids (used across registry, AI analyzer, and reports).
+XSS = "xss"
+SQLI = "sqli"
+IDOR = "idor"
+SSRF = "ssrf"
+ALL_CATEGORIES = (XSS, SQLI, IDOR, SSRF)
+
+
+class Detector(ABC):
+    """Base type for all vulnerability detectors.
+
+    A detector owns a shared HTTP session and inspects one Endpoint at a time,
+    returning zero or more Findings. Subclasses implement `scan`.
+    """
+
+    name: str = ""
+    category: str = ""
+
+    def __init__(self, settings: Settings | None = None,
+                 session: requests.Session | None = None) -> None:
+        self.settings = settings or load_settings()
+        self.session = session or build_session(self.settings)
+
+    @abstractmethod
+    def scan(self, endpoint: Endpoint) -> list[Finding]:
+        """Run the detection logic against one endpoint. Returns findings."""
+        raise NotImplementedError
+
+    # -------- shared helpers -------------------------------------------------
+    def fetch(self, url: str, **kwargs) -> Response | None:
+        """GET a URL via the shared client; returns None on network failure."""
+        try:
+            return grab(url, session=self.session, settings=self.settings, **kwargs)
+        except requests.RequestException:
+            return None
+
+    def _finding(self, endpoint: Endpoint, **overrides) -> Finding:
+        base = Finding(
+            name=self.name,
+            category=self.category,
+            url=endpoint.url,
+            method=endpoint.method,
+            detector=self.__class__.__name__,
+            description=overrides.pop("description", self.name),
+        )
+        for k, v in overrides.items():
+            setattr(base, k, v)
+        return base
