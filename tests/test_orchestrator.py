@@ -1,0 +1,109 @@
+"""Tests for crawl orchestration."""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from src.config import Settings
+from src.orchestrator import CrawlOrchestrator
+
+
+class SiteHandler(BaseHTTPRequestHandler):
+    def _send(self, body: str, code=200):
+        data = body.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format, *args):  # noqa: A002
+        pass
+
+    def do_GET(self):  # noqa: N802
+        p = self.path.split("?")[0]
+        if p == "/":
+            self._send('<html><title>Home</title><a href="/a">a</a></html>')
+        elif p == "/a":
+            self._send('<html><title>A</title></html>')
+        elif p == "/admin":
+            self._send('<html>admin area</html>')
+        elif p == "/login":
+            self._send('<html>login page</html>')
+        else:
+            self._send("404", code=404)
+
+
+@pytest.fixture(scope="module")
+def server_url():
+    srv = HTTPServer(("127.0.0.1", 0), SiteHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{port}"
+    srv.shutdown()
+
+
+def test_orchestrator_crawl_only(server_url):
+    settings = Settings(request_delay=0.0, http_verify_tls=False)
+    orch = CrawlOrchestrator(settings)
+    endpoints = orch.run(server_url + "/")
+    urls = {e.url for e in endpoints}
+    assert server_url + "/" in urls
+    assert server_url + "/a" in urls
+    # ffuf should not have run
+    assert all(e.source.value == "crawler" for e in endpoints)
+
+
+def test_orchestrator_with_ffuf(monkeypatch, server_url, tmp_path):
+    """Orchestrator merges ffuf results with crawler endpoints."""
+    from src import orchestrator as orch_mod
+
+    def fake_run_ffuf(url, wordlist, options=None, binary="ffuf"):
+        from src.ffuf_runner import FfufHit
+        return [
+            FfufHit(
+                url=server_url + "/admin",
+                fuzz_value="admin",
+                status=200, length=12, words=2, lines=1,
+                content_type="text/html",
+            ),
+            FfufHit(
+                url=server_url + "/login",
+                fuzz_value="login",
+                status=200, length=11, words=2, lines=1,
+                content_type="text/html",
+            ),
+        ]
+
+    monkeypatch.setattr(orch_mod, "run_ffuf", fake_run_ffuf)
+
+    settings = Settings(request_delay=0.0, http_verify_tls=False)
+    orch = CrawlOrchestrator(settings)
+    endpoints = orch.run(server_url + "/", use_ffuf=True, wordlist="wl")
+    urls = {e.url for e in endpoints}
+    assert server_url + "/" in urls          # crawler
+    assert server_url + "/a" in urls         # crawler
+    assert server_url + "/admin" in urls     # ffuf
+    assert server_url + "/login" in urls     # ffuf
+
+    ffuf_sources = {e.url for e in endpoints if e.source.value == "ffuf"}
+    assert ffuf_sources == {server_url + "/admin", server_url + "/login"}
+
+
+def test_save_results(tmp_path):
+    from src.models import Endpoint, DiscoverySource
+
+    settings = Settings(request_delay=0.0, http_verify_tls=False)
+    orch = CrawlOrchestrator(settings)
+    endpoints = [
+        Endpoint(url="http://x/", source=DiscoverySource.CRAWLER, depth=0),
+        Endpoint(url="http://x/api", source=DiscoverySource.FFUF, depth=1),
+    ]
+    out = tmp_path / "out.json"
+    orch.save_results(endpoints, out)
+    data = json.loads(out.read_text())
+    assert isinstance(data, list)
+    assert data[0]["url"] == "http://x/"
+    assert data[1]["source"] == "ffuf"

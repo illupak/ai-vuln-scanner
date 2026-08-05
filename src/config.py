@@ -47,6 +47,7 @@ class Settings:
 
     # ffuf
     ffuf_wordlist: str = "wordlists/common.txt"
+    ffuf_path: str = "ffuf"
 
     def __post_init__(self) -> None:
         if self.ai_provider not in VALID_PROVIDERS:
@@ -94,5 +95,6 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         crawl_max_depth=int(_get(e, "CRAWL_MAX_DEPTH", "3")),
         request_delay=f("REQUEST_DELAY", 0.5),
         ffuf_wordlist=_get(e, "FFUF_WORDLIST", "wordlists/common.txt"),
+        ffuf_path=_get(e, "FFUF_PATH", "ffuf"),
     )
     return settings
