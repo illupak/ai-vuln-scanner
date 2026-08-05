@@ -1,0 +1,98 @@
+"""Configuration loading and validation.
+
+Loads settings from environment variables and a .env file (via python-dotenv).
+Exposes a typed Settings object. Any locally-run process first tries to load
+.env from the project root.
+
+Provider is one of: openai | anthropic | ollama| none (degraded mode).
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Try to load .env from project root (best-effort; OK if missing)
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
+VALID_PROVIDERS = {"openai", "anthropic", "ollama", "none"}
+
+
+class ConfigError(Exception):
+    """Raised when configuration is invalid or missing required values."""
+
+
+@dataclass
+class Settings:
+    """Typed application settings."""
+
+    # AI
+    ai_provider: str = "openai"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = "https://api.openai.com/v1"
+    anthropic_api_key: str = ""
+    anthropic_model: str = "claude-sonnet-4-5"
+    anthropic_base_url: str = "https://api.anthropic.com"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.2"
+
+    # Scanning
+    http_timeout: float = 10.0
+    http_verify_tls: bool = True
+    crawl_max_depth: int = 3
+    request_delay: float = 0.5
+
+    # ffuf
+    ffuf_wordlist: str = "wordlists/common.txt"
+
+    def __post_init__(self) -> None:
+        if self.ai_provider not in VALID_PROVIDERS:
+            raise ConfigError(
+                f"Invalid AI_PROVIDER '{self.ai_provider}'. "
+                f"Choose one of: {', '.join(sorted(VALID_PROVIDERS))}"
+            )
+
+
+def _get(env: dict[str, str], key: str, default: str) -> str:
+    return env.get(key, default).strip()
+
+
+def load_settings(env: dict[str, str] | None = None) -> Settings:
+    """Build Settings from an env mapping (default: os.environ)."""
+    e: dict[str, str] = env if env is not None else dict(os.environ)
+
+    def b(name: str, default: bool) -> bool:
+        val = e.get(name)
+        if val is None:
+            return default
+        return val.strip().lower() in {"1", "true", "yes", "on"}
+
+    def f(name: str, default: float) -> float:
+        val = e.get(name)
+        if val is None:
+            return default
+        try:
+            return float(val)
+        except ValueError as exc:
+            raise ConfigError(f"{name} must be a number, got '{val}'") from exc
+
+    settings = Settings(
+        ai_provider=_get(e, "AI_PROVIDER", "openai").lower(),
+        openai_api_key=_get(e, "OPENAI_API_KEY", ""),
+        openai_model=_get(e, "OPENAI_MODEL", "gpt-4o-mini"),
+        openai_base_url=_get(e, "OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        anthropic_api_key=_get(e, "ANTHROPIC_API_KEY", ""),
+        anthropic_model=_get(e, "ANTHROPIC_MODEL", "claude-sonnet-4-5"),
+        anthropic_base_url=_get(e, "ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
+        ollama_base_url=_get(e, "OLLAMA_BASE_URL", "http://localhost:11434"),
+        ollama_model=_get(e, "OLLAMA_MODEL", "llama3.2"),
+        http_timeout=f("HTTP_TIMEOUT", 10.0),
+        http_verify_tls=b("HTTP_VERIFY_TLS", True),
+        crawl_max_depth=int(_get(e, "CRAWL_MAX_DEPTH", "3")),
+        request_delay=f("REQUEST_DELAY", 0.5),
+        ffuf_wordlist=_get(e, "FFUF_WORDLIST", "wordlists/common.txt"),
+    )
+    return settings
