@@ -1,0 +1,173 @@
+"""Tests for src.ffuf_runner (subprocess mocked, no real ffuf needed)."""
+import json
+import subprocess
+
+import pytest
+
+from src.ffuf_runner import (
+    FfufError,
+    FfufHit,
+    FfufOptions,
+    hits_to_urls,
+    run_ffuf,
+)
+
+SAMPLE_RESULTS = [
+    {
+        "input": {"FUZZ": "admin"},
+        "position": 1,
+        "status": 200,
+        "length": 1234,
+        "words": 89,
+        "lines": 12,
+        "content-type": "text/html",
+        "redirectlocation": "",
+        "duration": 12345,
+    },
+    {
+        "input": {"FUZZ": "login"},
+        "position": 2,
+        "status": 302,
+        "length": 0,
+        "words": 0,
+        "lines": 0,
+        "content-type": "text/html",
+        "redirectlocation": "/admin",
+        "duration": 5432,
+    },
+    {
+        "input": {"FUZZ": "api"},
+        "position": 3,
+        "status": 200,
+        "length": 55,
+        "words": 9,
+        "lines": 2,
+        "content-type": "application/json",
+        "redirectlocation": "",
+        "duration": 1111,
+    },
+]
+
+
+def _fake_ffuf(monkeypatch, tmp_path, results=None, returncode=0, stderr=""):
+    """Install a fake ffuf: writes results JSON to the -o path given in argv."""
+
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        out_idx = cmd.index("-o") + 1
+        out_path = cmd[out_idx]
+        payload = {"commandline": " ".join(cmd), "time": "2026-01-01", "results": results or []}
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return tmp_path / "wl.txt"
+
+
+def test_parses_hits(monkeypatch, tmp_path):
+    wl = _fake_ffuf(monkeypatch, tmp_path, SAMPLE_RESULTS)
+    wl.write_text("admin\nlogin\napi\n")
+    hits = run_ffuf("http://target.test/", wl)
+    assert len(hits) == 3
+    admin = hits[0]
+    assert isinstance(admin, FfufHit)
+    assert admin.url == "http://target.test/admin"
+    assert admin.fuzz_value == "admin"
+    assert admin.status == 200
+    assert admin.length == 1234
+    assert admin.content_type == "text/html"
+    assert hits[1].redirect_location == "/admin"
+    assert hits[2].content_type == "application/json"
+
+
+def test_fuzz_marker_in_url_is_respected(monkeypatch, tmp_path):
+    wl = _fake_ffuf(monkeypatch, tmp_path, SAMPLE_RESULTS[:1])
+    wl.write_text("admin\n")
+    hits = run_ffuf("http://target.test/api/v1/FUZZ", wl)
+    assert hits[0].url == "http://target.test/api/v1/admin"
+
+
+def test_hits_to_urls_dedupes(monkeypatch, tmp_path):
+    wl = _fake_ffuf(
+        monkeypatch, tmp_path,
+        [SAMPLE_RESULTS[0], {**SAMPLE_RESULTS[0], "position": 99}],
+    )
+    wl.write_text("admin\n")
+    hits = run_ffuf("http://target.test/", wl)
+    assert hits_to_urls(hits) == ["http://target.test/admin"]
+
+
+def test_empty_results(monkeypatch, tmp_path):
+    wl = _fake_ffuf(monkeypatch, tmp_path, [])
+    wl.write_text("a\nb\n")
+    assert run_ffuf("http://target.test/", wl) == []
+
+
+def test_missing_wordlist(monkeypatch, tmp_path):
+    _fake_ffuf(monkeypatch, tmp_path, [])
+    with pytest.raises(FfufError, match="wordlist not found"):
+        run_ffuf("http://target.test/", tmp_path / "nope.txt")
+
+
+def test_missing_binary_raises(monkeypatch, tmp_path):
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    with pytest.raises(FfufError, match="not found on PATH"):
+        run_ffuf("http://target.test/", wl, binary="ffuf-definitely-missing")
+
+
+def test_no_output_file_raises(monkeypatch, tmp_path):
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    with pytest.raises(FfufError, match="no output file or empty"):
+        run_ffuf("http://target.test/", wl)
+
+
+def test_timeout_raises(monkeypatch, tmp_path):
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    with pytest.raises(FfufError, match="timed out"):
+        run_ffuf("http://target.test/", wl, options=FfufOptions(timeout_seconds=5))
+
+
+def test_invalid_json_raises(monkeypatch, tmp_path):
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            f.write("{not json")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    with pytest.raises(FfufError, match="could not parse"):
+        run_ffuf("http://target.test/", wl)
+
+
+def test_extra_args_passed_through(monkeypatch, tmp_path):
+    seen: dict = {}
+
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        seen["cmd"] = cmd
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            json.dump({"results": []}, f)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    run_ffuf(
+        "http://target.test/",
+        wl,
+        options=FfufOptions(extra_args=["-H", "Cookie: sess=1"]),
+    )
+    assert "-H" in seen["cmd"] and "Cookie: sess=1" in seen["cmd"]
+    assert "-u" in seen["cmd"]
+    assert "FUZZ" in seen["cmd"][seen["cmd"].index("-u") + 1]

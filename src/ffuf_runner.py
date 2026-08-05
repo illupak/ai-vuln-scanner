@@ -1,0 +1,147 @@
+"""ffuf subprocess wrapper.
+
+Runs the ffuf binary against a target URL with a wordlist and parses its JSON
+output into typed hits. ffuf is optional at runtime: if the binary is missing,
+callers get an explicit FfufError (the crawler keeps working without it).
+
+Command shape:
+    ffuf -u <url> -w <wordlist> -mc <statuses> -t <threads> [-p <delay>]
+         [-of json -o <tmpfile>] [extra_args...]
+
+If the URL contains no "FUZZ" marker, "/FUZZ" is appended automatically.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+DEFAULT_MATCH_STATUS = "200,204,301,302,307,401,403,405,500"
+
+
+class FfufError(RuntimeError):
+    """ffuf invocation or parsing failure."""
+
+
+@dataclass
+class FfufOptions:
+    threads: int = 10
+    delay_ms: int = 0            # ffuf -p (politeness)
+    match_status: str = DEFAULT_MATCH_STATUS
+    timeout_seconds: int = 120
+    extra_args: list[str] | None = None  # passthrough e.g. ["-H", "Cookie: x=1"]
+
+
+@dataclass
+class FfufHit:
+    """One matched result from ffuf JSON output."""
+
+    url: str
+    fuzz_value: str
+    status: int
+    length: int
+    words: int
+    lines: int
+    content_type: str
+    redirect_location: str = ""
+    duration_ms: int = 0
+
+    @classmethod
+    def from_json(cls, entry: dict, base_url: str) -> "FfufHit":
+        fuzz_value = str((entry.get("input") or {}).get("FUZZ", ""))
+        return cls(
+            url=base_url.replace("FUZZ", fuzz_value),
+            fuzz_value=fuzz_value,
+            status=int(entry.get("status", 0)),
+            length=int(entry.get("length", 0)),
+            words=int(entry.get("words", 0)),
+            lines=int(entry.get("lines", 0)),
+            content_type=str(entry.get("content-type", "")),
+            redirect_location=str(entry.get("redirectlocation", "")),
+            duration_ms=int(entry.get("duration", 0)),
+        )
+
+
+def _find_binary(binary: str) -> str:
+    path = shutil.which(binary)
+    if path is None:
+        raise FfufError(
+            f"ffuf binary '{binary}' not found on PATH. "
+            "Install it (https://github.com/ffuf/ffuf) or skip bruteforce."
+        )
+    return path
+
+
+def _target_with_marker(url: str) -> str:
+    if "FUZZ" in url:
+        return url
+    return url.rstrip("/") + "/FUZZ"
+
+
+def run_ffuf(
+    url: str,
+    wordlist: str | Path,
+    options: FfufOptions | None = None,
+    binary: str = "ffuf",
+) -> list[FfufHit]:
+    """Run ffuf and return parsed hits. Raises FfufError on any failure."""
+    options = options or FfufOptions()
+    binary_path = _find_binary(binary)
+    target = _target_with_marker(url)
+    wordlist_path = Path(wordlist)
+    if not wordlist_path.is_file():
+        raise FfufError(f"wordlist not found: {wordlist_path}")
+
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+        out_path = Path(tf.name)
+
+    cmd = [
+        binary_path,
+        "-u", target,
+        "-w", str(wordlist_path),
+        "-mc", options.match_status,
+        "-t", str(options.threads),
+        "-of", "json",
+        "-o", str(out_path),
+    ]
+    if options.delay_ms > 0:
+        cmd += ["-p", str(options.delay_ms)]
+    if options.extra_args:
+        cmd += list(options.extra_args)
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=options.timeout_seconds,
+            check=False,
+        )
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            raise FfufError(
+                f"ffuf produced no output file or empty output. exit={proc.returncode} "
+                f"stderr={proc.stderr[:500]!r}"
+            )
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
+        hits = [FfufHit.from_json(e, target) for e in payload.get("results", [])]
+        return hits
+    except subprocess.TimeoutExpired as exc:
+        raise FfufError(f"ffuf timed out after {options.timeout_seconds}s") from exc
+    except json.JSONDecodeError as exc:
+        raise FfufError(f"could not parse ffuf JSON output: {exc}") from exc
+    finally:
+        out_path.unlink(missing_ok=True)
+
+
+def hits_to_urls(hits: list[FfufHit]) -> list[str]:
+    """Convenience: collapse hits to their URLs (deduped, order kept)."""
+    seen: set[str] = set()
+    urls: list[str] = []
+    for h in hits:
+        if h.url not in seen:
+            seen.add(h.url)
+            urls.append(h.url)
+    return urls
