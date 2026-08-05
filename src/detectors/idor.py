@@ -1,0 +1,125 @@
+"""Insecure Direct Object Reference (IDOR) detector.
+
+Strategy (passive, non-destructive):
+  1. Probe the endpoint with a baseline identifier (1).
+  2. Probe with a different identifier (2). If the response looks like a
+     successful resource retrieval (status 200, body length comparable to
+     baseline, no auth challenge), then the resource is reachable by any
+     caller without authorization — classic IDOR.
+
+This detector is *config-driven* and *pattern-driven*: it scans URLs whose
+query parameters match a configurable name pattern (`id`, `uid`, `user_id`,
+etc.). For a real pentest, the operator must supply a list of test
+identifiers (auth0's session user_id, a low-privilege user_id, etc.).
+
+The detector never modifies state — it only GETs.
+"""
+from __future__ import annotations
+
+import re
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+
+from src.detectors.base import Detector, IDOR
+from src.detectors.registry import register
+from src.models import Endpoint
+from src.vuln_models import Finding
+
+DEFAULT_ID_PATTERNS: tuple[str, ...] = (
+    r"^id$",
+    r"^.*_id$",
+    r"^uid$",
+    r"^user(id)?$",
+    r"^order(id)?$",
+    r"^doc(id)?$",
+    r"^file(id)?$",
+)
+DEFAULT_TEST_IDS: tuple[str, ...] = ("1", "2", "100", "9999")
+
+
+@register
+class IdorDetector(Detector):
+    name = "Insecure Direct Object Reference (IDOR)"
+    category = IDOR
+
+    # Operators can override at instance level (e.g. from a scan profile).
+    id_patterns: tuple[str, ...] = DEFAULT_ID_PATTERNS
+    test_ids: tuple[str, ...] = DEFAULT_TEST_IDS
+
+    def scan(self, endpoint: Endpoint) -> list[Finding]:
+        findings: list[Finding] = []
+        for param in endpoint.params or self._query_params(endpoint.url):
+            if not self._is_id_like(param):
+                continue
+            baseline = self.fetch(endpoint.url, raise_for_status=False)
+            if baseline is None or baseline.status_code != 200:
+                continue
+            for tid in self.test_ids:
+                test_url = self._with_param(endpoint.url, param, tid)
+                resp = self.fetch(test_url, raise_for_status=False)
+                if resp is None:
+                    continue
+                if self._looks_like_resource(resp, baseline):
+                    findings.append(
+                        self._finding(
+                            endpoint,
+                            param=param,
+                            confidence=0.7,
+                            evidence=self._evidence(resp),
+                            description=(
+                                f"Resource endpoint accepts any value of "
+                                f"parameter '{param}' (tested `{tid}`) and "
+                                f"returns a resource-like response "
+                                f"(status={resp.status_code}, "
+                                f"len={len(resp.text)}), indicating no "
+                                "authorization check on the resource ID."
+                            ),
+                            raw={"tested_id": tid,
+                                 "status": resp.status_code,
+                                 "length": len(resp.text),
+                                 "baseline_length": len(baseline.text)},
+                        )
+                    )
+                    break  # one finding per parameter
+        return findings
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _is_id_like(param: str) -> bool:
+        return any(re.match(p, param, re.IGNORECASE) for p in IdorDetector.id_patterns)
+
+    @staticmethod
+    def _looks_like_resource(resp, baseline) -> bool:
+        if resp.status_code != 200:
+            return False
+        # Body length within ±50% of baseline — heuristic, not strict.
+        if baseline.text:
+            ratio = len(resp.text) / max(1, len(baseline.text))
+            if not 0.5 <= ratio <= 2.0:
+                return False
+        # Common auth-challenge signals (would mean the request was blocked).
+        low = resp.text.lower()
+        if any(sig in low for sig in (
+            "unauthorized", "forbidden", "login required",
+            "access denied", "403 forbidden", "404 not found",
+        )):
+            return False
+        return True
+
+    @staticmethod
+    def _evidence(resp, radius: int = 200) -> str:
+        body = resp.text
+        return body[:radius].replace("\n", " ")
+
+    @staticmethod
+    def _query_params(url: str) -> list[str]:
+        return list(parse_qs(urlparse(url).query).keys())
+
+    @staticmethod
+    def _with_param(url: str, param: str, value: str) -> str:
+        parts = urlparse(url)
+        q = parse_qs(parts.query, keep_blank_values=True)
+        q[param] = [value]
+        return urlunparse(
+            (parts.scheme, parts.netloc, parts.path, parts.params,
+             urlencode(q, doseq=True), parts.fragment)
+        )

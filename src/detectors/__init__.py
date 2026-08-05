@@ -11,6 +11,7 @@ from src.detectors.registry import (
 # the registry at package import time.
 from src.detectors import xss  # noqa: E402,F401
 from src.detectors import sqli  # noqa: E402,F401
+from src.detectors import idor  # noqa: E402,F401
 
 __all__ = [
     "Detector",
@@ -19,4 +20,7 @@ __all__ = [
     "registered_categories",
     "get_detector_class",
     "build_detectors",
+    "xss",
+    "sqli",
+    "idor",
 ]
