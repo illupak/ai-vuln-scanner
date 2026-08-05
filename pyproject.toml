@@ -1,0 +1,13 @@
+[project]
+name = "ai-vuln-scanner"
+version = "0.1.0"
+description = "AI-Powered Web Application Vulnerability Scanner & Pentesting Assistant"
+requires-python = ">=3.11"
+readme = "README.md"
+
+[project.scripts]
+ai-vuln-scan = "src.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
