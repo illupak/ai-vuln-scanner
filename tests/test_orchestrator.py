@@ -104,6 +104,9 @@ def test_save_results(tmp_path):
     out = tmp_path / "out.json"
     orch.save_results(endpoints, out)
     data = json.loads(out.read_text())
-    assert isinstance(data, list)
-    assert data[0]["url"] == "http://x/"
-    assert data[1]["source"] == "ffuf"
+    assert data["schema_version"] == "1.0"
+    assert data["endpoint_count"] == 2
+    assert isinstance(data["endpoints"], list)
+    assert len(data["endpoints"]) == 2
+    assert data["endpoints"][0]["url"] == "http://x/"
+    assert data["endpoints"][1]["source"] == "ffuf"
