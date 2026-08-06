@@ -11,6 +11,7 @@ from src.ffuf_runner import run_ffuf, FfufOptions, hits_to_urls
 from src.http_client import default_limiter
 from src.models import Endpoint, DiscoverySource
 from src.rate_limit import RateLimiter
+from src.scope import Scope
 
 ENDPOINTS_SCHEMA_VERSION = "1.0"
 
@@ -34,12 +35,13 @@ def load_endpoints(path: str | Path) -> list[Endpoint]:
     return [Endpoint.from_dict(item) for item in items]
 
 class CrawlOrchestrator:
-    def __init__(self, settings: Settings, *, limiter: RateLimiter | None = None):
+    def __init__(self, settings: Settings, *, limiter: RateLimiter | None = None, scope: Scope | None = None):
         self.settings = settings
         # Default limiter from settings.request_delay (tokens/sec).
         # Callers can override with a custom RateLimiter (e.g. for tests).
         self.limiter = limiter if limiter is not None else default_limiter(settings)
-        self.crawler = Crawler(settings=settings, limiter=self.limiter)
+        self.scope = scope
+        self.crawler = Crawler(settings=settings, limiter=self.limiter, scope=self.scope)
         
     def run(self, url: str, use_ffuf: bool = False, wordlist: str | None = None) -> list[Endpoint]:
         """Run full discovery: crawler followed by optional ffuf."""

@@ -368,6 +368,45 @@ def test_crawl_subcommand_aborts_without_authorization(monkeypatch, tmp_path):
     assert cli.main(["crawl", "http://target.test/", "--output-dir", str(tmp_path)]) == 1
 
 
+# ---------------------------------------------------------------------------
+# scope flags
+# ---------------------------------------------------------------------------
+
+
+def test_scope_from_args_builds_scope():
+    """--scope-allow/--scope-deny/--scope-paths construct an enforced Scope."""
+    import argparse
+
+    p = argparse.ArgumentParser()
+    p.add_argument("--scope-allow", action="append", default=[])
+    p.add_argument("--scope-deny", action="append", default=[])
+    p.add_argument("--scope-paths", action="append", default=[])
+    args = p.parse_args([
+        "--scope-allow", "api.example.com",
+        "--scope-deny", r"logout|\.pdf$",
+        "--scope-paths", "/admin",
+    ])
+
+    scope = cli._scope_from_args("http://localhost:8080", args)
+    assert scope is not None
+    assert scope.allowed("http://api.example.com/admin/x")      # extra allowed host
+    assert scope.allowed("http://localhost:8080/admin/users")   # path whitelist
+    assert not scope.allowed("http://evil.com/admin/x")         # foreign host
+    assert not scope.allowed("http://localhost:8080/logout")    # deny regex
+    assert not scope.allowed("http://localhost:8080/adminx")    # prefix boundary
+
+
+def test_scope_from_args_none_when_no_flags():
+    import argparse
+
+    p = argparse.ArgumentParser()
+    p.add_argument("--scope-allow", action="append", default=[])
+    p.add_argument("--scope-deny", action="append", default=[])
+    p.add_argument("--scope-paths", action="append", default=[])
+    args = p.parse_args([])
+    assert cli._scope_from_args("http://localhost:8080", args) is None
+
+
 def test_crawl_subcommand_writes_endpoints(authorized, fake_http, tmp_path, capsys):
     rc = cli.main([
         "crawl", "http://target.test/",

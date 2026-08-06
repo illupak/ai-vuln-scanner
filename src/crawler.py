@@ -21,6 +21,7 @@ from bs4 import BeautifulSoup
 from src.config import Settings, load_settings
 from src.http_client import Response, build_session, grab
 from src.rate_limit import RateLimiter
+from src.scope import Scope
 
 log = logging.getLogger(__name__)
 
@@ -93,11 +94,13 @@ class Crawler:
         settings: Settings | None = None,
         config: CrawlConfig | None = None,
         limiter: RateLimiter | None = None,
+        scope: Scope | None = None,
     ) -> None:
         self._settings = settings or load_settings()
         self._session = session or build_session(self._settings)
         self._config = config or CrawlConfig()
         self._limiter = limiter
+        self._scope = scope
         self._errors: list[str] = []
         self._disallowed_prefixes: list[str] = []
         self._robots_fetched = False
@@ -216,6 +219,8 @@ class Crawler:
         return out
 
     def _in_scope(self, url: str) -> bool:
+        if self._scope is not None:
+            return self._scope.allowed(url)
         p = urlparse(url)
         if p.scheme not in {"http", "https"}:
             return False

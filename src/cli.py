@@ -64,6 +64,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--wordlist", default=None,
         help="path to ffuf wordlist (required if --use-ffuf is set)",
     )
+    scan.add_argument(
+        "--scope-allow", action="append", default=[],
+        help="additional allowed host (repeatable); subdomains of it match",
+    )
+    scan.add_argument(
+        "--scope-deny", action="append", default=[],
+        help="regex of URLs to skip (repeatable), e.g. 'logout|\\\\.pdf$'",
+    )
+    scan.add_argument(
+        "--scope-paths", action="append", default=[],
+        help="path prefix to allow (repeatable); other paths are skipped",
+    )
 
     report = sub.add_parser(
         "report", help="generate a report from existing findings.json",
@@ -100,6 +112,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--wordlist", default=None,
         help="path to ffuf wordlist (required if --use-ffuf is set)",
     )
+    crawl.add_argument(
+        "--scope-allow", action="append", default=[],
+        help="additional allowed host (repeatable); subdomains of it match",
+    )
+    crawl.add_argument(
+        "--scope-deny", action="append", default=[],
+        help="regex of URLs to skip (repeatable), e.g. 'logout|\\\\.pdf$'",
+    )
+    crawl.add_argument(
+        "--scope-paths", action="append", default=[],
+        help="path prefix to allow (repeatable); other paths are skipped",
+    )
 
     return p
 
@@ -111,6 +135,17 @@ def _configure_logging(verbose: bool) -> None:
     )
 
 
+def _scope_from_args(target, args) -> "Scope | None":
+    """Build a Scope from the CLI's optional allow/deny/paths flags."""
+    allow = tuple(getattr(args, "scope_allow", None) or ())
+    deny = tuple(getattr(args, "scope_deny", None) or ())
+    paths = tuple(getattr(args, "scope_paths", None) or ())
+    if not (allow or deny or paths):
+        return None
+    from src.scope import Scope
+    return Scope(target, allowed_hosts=allow, deny_patterns=deny, allowed_paths=paths)
+
+
 def _run_scan(args: argparse.Namespace) -> int:
     _configure_logging(args.verbose)
     settings = load_settings()
@@ -120,9 +155,11 @@ def _run_scan(args: argparse.Namespace) -> int:
         print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)
         return 1
 
-    print(f"\n[+] target     : {target}")
+    print(f"[+] target     : {target}")
     print(f"[+] ai_provider: {settings.ai_provider}")
     print(f"[+] stage      : {args.stage}")
+
+    scope = _scope_from_args(target, args)
 
     stage = args.stage
 
@@ -135,6 +172,7 @@ def _run_scan(args: argparse.Namespace) -> int:
             run_analyzer=not args.no_ai,
             use_ffuf=args.use_ffuf,
             wordlist=args.wordlist,
+            scope=scope,
         )
         print(f"[+] endpoints  : {result.endpoint_count} -> {result.endpoints_path}")
         print(f"[+] findings   : {result.finding_count} -> {result.findings_path}")
@@ -146,6 +184,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         endpoints, path = run_crawl_stage(
             target, settings, args.output_dir,
             use_ffuf=args.use_ffuf, wordlist=args.wordlist,
+            scope=scope,
         )
         print(f"[+] {len(endpoints)} endpoints -> {path}")
         return 0

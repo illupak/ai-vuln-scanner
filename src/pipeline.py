@@ -32,6 +32,7 @@ from src.detection_engine import (
     run_detection_from_file,
 )
 from src.orchestrator import CrawlOrchestrator, load_endpoints
+from src.scope import Scope
 from src.report_md import write_markdown_report
 from src.report_pdf import generate_pdf
 from src.vuln_models import Finding
@@ -111,11 +112,12 @@ def run_crawl_stage(
     *,
     use_ffuf: bool = False,
     wordlist: str | None = None,
+    scope: Scope | None = None,
 ) -> tuple[list, Path]:
     """Crawl + ffuf and write endpoints.json. Returns (endpoints, path)."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    orch = CrawlOrchestrator(settings)
+    orch = CrawlOrchestrator(settings, scope=scope)
     endpoints = orch.run(target_url, use_ffuf=use_ffuf, wordlist=wordlist)
     path = out / ENDPOINTS_FILENAME
     _write_endpoints(orch, endpoints, path)
@@ -183,6 +185,7 @@ def run_full_scan(
     wordlist: str | None = None,
     write_pdf: bool = True,
     run_analyzer: bool = True,
+    scope: Scope | None = None,
 ) -> PipelineResult:
     """Run crawl -> detect -> (AI analysis) -> report and write all artefacts.
 
@@ -205,6 +208,7 @@ def run_full_scan(
     # 1. Crawl.
     endpoints, endpoints_path = run_crawl_stage(
         target_url, settings, out_dir, use_ffuf=use_ffuf, wordlist=wordlist,
+        scope=scope,
     )
 
     # 2. Detect.
