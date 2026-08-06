@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
+from src.cache import CacheMissError
 from src.config import ConfigError, load_settings
 from src.pipeline import (
     run_crawl_stage,
@@ -80,6 +82,19 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--plugins-dir", default=None,
         help="directory of *.py detector/provider plugins to load",
+    )
+    scan.add_argument(
+        "--offline", action="store_true",
+        help="replay endpoints/findings from the cache — no network activity "
+             "(fails if no cached scan matches)",
+    )
+    scan.add_argument(
+        "--no-cache", action="store_true",
+        help="don't write scan results to the cache",
+    )
+    scan.add_argument(
+        "--cache-dir", default=None,
+        help="override the cache root (default: ~/.ai-vuln-scan/cache)",
     )
 
     report = sub.add_parser(
@@ -178,6 +193,25 @@ def _run_scan(args: argparse.Namespace) -> int:
             print(f"[+] plugins: {len(results)} loaded from {plugins_dir}")
 
     stage = args.stage
+    offline = getattr(args, "offline", False)
+    use_cache = not getattr(args, "no_cache", False)
+    cache_dir = getattr(args, "cache_dir", None)
+
+    if offline:
+        print("[+] mode       : OFFLINE (replaying cached scan)")
+
+    try:
+        return _run_stage(args, settings, target, scope, offline, use_cache, cache_dir)
+    except CacheMissError as exc:
+        print(f"[!] cache miss: {exc}", file=sys.stderr)
+        print("    Run an online scan first (it populates the cache), "
+              "or check --cache-dir/--use-ffuf/--scope-* consistency.",
+              file=sys.stderr)
+        return 3
+
+
+def _run_stage(args, settings, target, scope, offline, use_cache, cache_dir) -> int:
+    stage = args.stage
 
     if stage == "full":
         result = run_full_scan(
@@ -189,6 +223,9 @@ def _run_scan(args: argparse.Namespace) -> int:
             use_ffuf=args.use_ffuf,
             wordlist=args.wordlist,
             scope=scope,
+            offline=offline,
+            use_cache=use_cache,
+            cache_dir=cache_dir,
         )
         print(f"[+] endpoints  : {result.endpoint_count} -> {result.endpoints_path}")
         print(f"[+] findings   : {result.finding_count} -> {result.findings_path}")
@@ -200,22 +237,25 @@ def _run_scan(args: argparse.Namespace) -> int:
         endpoints, path = run_crawl_stage(
             target, settings, args.output_dir,
             use_ffuf=args.use_ffuf, wordlist=args.wordlist,
-            scope=scope,
+            scope=scope, offline=offline, use_cache=use_cache,
+            cache_dir=cache_dir,
         )
         print(f"[+] {len(endpoints)} endpoints -> {path}")
         return 0
 
     if stage == "detect":
-        if not args.output_dir:
+        if not args.output_dir and not offline:
             print("[!] --output-dir required for --stage detect", file=sys.stderr)
             return 2
-        from src.orchestrator import load_endpoints
-        endpoints_path = args.output_dir + "/endpoints.json"
-        endpoints = load_endpoints(endpoints_path)
-        findings_path, _ = run_detect_stage(
-            endpoints_path, args.output_dir, settings=settings,
+        findings_path, report = run_detect_stage(
+            os.path.join(args.output_dir, "endpoints.json"),
+            args.output_dir,
+            settings=settings,
+            offline=offline, use_cache=use_cache, cache_dir=cache_dir,
+            target_url=target, use_ffuf=args.use_ffuf, scope=scope,
         )
-        print(f"[+] {len(endpoints)} endpoints scanned -> {findings_path}")
+        n = report.get("endpoint_count", 0)
+        print(f"[+] {n} endpoints scanned -> {findings_path}")
         return 0
 
     # stage == "report"

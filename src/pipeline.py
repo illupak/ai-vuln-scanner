@@ -26,11 +26,13 @@ from src.ai_analyzer import analyze_finding
 from src.ai_providers.base import AIProvider
 from src.ai_providers.registry import get_provider
 from src.ai_report_writer import annotate_findings, augment_report
+from src.cache import CacheMissError, ScanCache, ScanKey
 from src.config import Settings, load_settings
 from src.detection_engine import (
     run_detection,
     run_detection_from_file,
 )
+from src.models import Endpoint
 from src.orchestrator import CrawlOrchestrator, load_endpoints
 from src.scope import Scope
 from src.report_md import write_markdown_report
@@ -46,6 +48,22 @@ REPORT_PDF_FILENAME = "report.pdf"
 
 # Friendly re-export for tests that load previously-saved endpoints.
 load_results = load_endpoints
+
+
+def _scan_key(
+    target_url: str,
+    use_ffuf: bool = False,
+    scope: Scope | None = None,
+) -> ScanKey:
+    """Deterministic cache identity for a scan run."""
+    if scope is None:
+        return ScanKey(target_url, use_ffuf=use_ffuf)
+    return ScanKey(
+        target_url,
+        use_ffuf=use_ffuf,
+        scope_allow=scope.allowed_hosts,
+        scope_deny=scope.deny_patterns,
+    )
 
 
 def _default_output_dir() -> Path:
@@ -91,6 +109,19 @@ def _write_endpoints(
     orchestrator.save_results(endpoints, out_path)
 
 
+def _write_endpoints_payload(endpoints: list, out_path: Path) -> None:
+    """Write endpoints.json in the same wrapped format as save_results.
+
+    Accepts Endpoint objects or plain dicts.
+    """
+    items = [e.to_dict() if hasattr(e, "to_dict") else e for e in endpoints]
+    out_path.write_text(json.dumps({
+        "schema_version": "1.0",
+        "endpoint_count": len(items),
+        "endpoints": items,
+    }, indent=2, default=str))
+
+
 def _load_findings(findings_path: str | Path) -> list[Finding]:
     """Load findings written by ``run_detection_from_file`` back into models."""
     raw = json.loads(Path(findings_path).read_text())
@@ -113,14 +144,39 @@ def run_crawl_stage(
     use_ffuf: bool = False,
     wordlist: str | None = None,
     scope: Scope | None = None,
-) -> tuple[list, Path]:
-    """Crawl + ffuf and write endpoints.json. Returns (endpoints, path)."""
+    offline: bool = False,
+    use_cache: bool = True,
+    cache_dir: str | Path | None = None,
+) -> tuple[list[Endpoint], Path]:
+    """Crawl + ffuf and write endpoints.json. Returns (endpoints, path).
+
+    When ``offline`` is True no network activity happens: endpoints are
+    replayed from the cache (a :class:`CacheMissError` is raised on a miss).
+    Otherwise a live crawl runs and, when ``use_cache``, the result is
+    written to the cache for later offline replay.
+    """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
+    path = out / ENDPOINTS_FILENAME
+    key = _scan_key(target_url, use_ffuf, scope)
+    cache = ScanCache(cache_dir) if (offline or use_cache) else None
+
+    if offline:
+        if cache is None or not cache.has_endpoints(key):
+            raise CacheMissError(
+                f"no cached endpoints for {target_url} "
+                f"(key {key.digest()[:8]}) — run an online scan first"
+            )
+        cached = cache.load_endpoints(key) or []
+        endpoints = [Endpoint.from_dict(item) for item in cached]
+        _write_endpoints_payload(cached, path)
+        return endpoints, path
+
     orch = CrawlOrchestrator(settings, scope=scope)
     endpoints = orch.run(target_url, use_ffuf=use_ffuf, wordlist=wordlist)
-    path = out / ENDPOINTS_FILENAME
     _write_endpoints(orch, endpoints, path)
+    if cache is not None:
+        cache.save(key, endpoints, [], extra_meta={"source": "crawl_stage"})
     return endpoints, path
 
 
@@ -130,17 +186,60 @@ def run_detect_stage(
     settings: Settings | None = None,
     *,
     categories: list[str] | None = None,
+    offline: bool = False,
+    use_cache: bool = True,
+    cache_dir: str | Path | None = None,
+    target_url: str | None = None,
+    use_ffuf: bool = False,
+    scope: Scope | None = None,
 ) -> tuple[Path, dict]:
-    """Run detection against an existing endpoints.json. Returns (findings.json path, report)."""
+    """Run detection against an existing endpoints.json. Returns (findings.json path, report).
+
+    In ``offline`` mode, cached findings are replayed instead of re-running
+    detection against the network — requires ``target_url`` (and any scope)
+    so the cache key can be derived. ``use_cache`` writes the freshly-found
+    findings back to the cache for later replay.
+    """
     settings = settings or load_settings()
     findings_path = Path(output_dir) / FINDINGS_FILENAME
     findings_path.parent.mkdir(parents=True, exist_ok=True)
+    cache = ScanCache(cache_dir) if (offline or use_cache) else None
+    key = _scan_key(target_url, use_ffuf, scope) if target_url else None
+
+    if offline:
+        if key is None or cache is None or not cache.has(key):
+            raise CacheMissError(
+                "offline detect requires a matching cached scan "
+                "(target_url must be provided so the cache key can be derived)"
+            )
+        findings = cache.load_findings(key) or []
+        findings_path.write_text(json.dumps({
+            "schema_version": "1.0",
+            "endpoint_count": len(cache.load_endpoints(key) or []),
+            "finding_count": len(findings),
+            "findings": [f.to_dict() for f in findings],
+        }, indent=2, default=str))
+        return findings_path, {
+            "schema_version": "1.0",
+            "endpoint_count": len(cache.load_endpoints(key) or []),
+            "finding_count": len(findings),
+            "findings": [f.to_dict() for f in findings],
+        }
+
     report = run_detection_from_file(
         endpoints_path,
         findings_path,
         settings=settings,
         categories=categories,
     )
+    if cache is not None and key is not None:
+        items = report.get("findings", [])
+        findings = [Finding.from_dict(i) for i in items]
+        try:
+            cache.save(key, load_endpoints(endpoints_path), findings,
+                       extra_meta={"source": "detect_stage"})
+        except Exception as exc:  # cache write failures must not fail the scan
+            logger.warning("cache write failed: %s", exc)
     return findings_path, report
 
 
@@ -186,6 +285,9 @@ def run_full_scan(
     write_pdf: bool = True,
     run_analyzer: bool = True,
     scope: Scope | None = None,
+    offline: bool = False,
+    use_cache: bool = True,
+    cache_dir: str | Path | None = None,
 ) -> PipelineResult:
     """Run crawl -> detect -> (AI analysis) -> report and write all artefacts.
 
@@ -198,6 +300,12 @@ def run_full_scan(
         wordlist: Path to a ffuf wordlist (required if ``use_ffuf`` is True).
         write_pdf: Generate the PDF report (default True).
         run_analyzer: Run the AI false-positive reducer on each finding (default True).
+        offline: Replay endpoints + findings from the cache — no network
+            activity (no crawl, no detection, no AI provider calls). Raises
+            :class:`CacheMissError` if no cache entry matches the inputs.
+        use_cache: Write the scan's endpoints + findings to the cache for
+            later offline replay (default True).
+        cache_dir: Override the cache root (default ``~/.ai-vuln-scan/cache``).
 
     Returns a :class:`PipelineResult` summarising the run.
     """
@@ -205,20 +313,23 @@ def run_full_scan(
     out_dir = Path(output_dir) if output_dir else _default_output_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Crawl.
+    # 1. Crawl (skipped in offline mode — endpoints replayed from cache).
     endpoints, endpoints_path = run_crawl_stage(
         target_url, settings, out_dir, use_ffuf=use_ffuf, wordlist=wordlist,
-        scope=scope,
+        scope=scope, offline=offline, use_cache=use_cache, cache_dir=cache_dir,
     )
 
-    # 2. Detect.
+    # 2. Detect (skipped in offline mode — findings replayed from cache).
     findings_path, report = run_detect_stage(
         endpoints_path, out_dir, settings=settings,
+        offline=offline, use_cache=use_cache, cache_dir=cache_dir,
+        target_url=target_url, use_ffuf=use_ffuf, scope=scope,
     )
     findings = _load_findings(findings_path)
 
     # 3. AI analysis (per-finding FP reduction). Persist updated findings back to disk.
-    resolved = _resolve_provider(settings, provider)
+    #    Offline mode never talks to a provider — replay is fully local.
+    resolved = _resolve_provider(settings, provider) if not offline else None
     ai_name = ""
     if resolved is not None and run_analyzer and findings:
         ai_name = resolved.name
