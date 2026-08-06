@@ -1,107 +1,55 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 3 complete. Session 4 (AI providers) ready to begin.
+## Status: Session 4 complete (AI providers). Session 5 (reporting) ready to begin.
 
 ---
 
-## Test count (after S3)
-- Total: 102 / 102 passing
-- Session-3 additions: 30 new tests (8 base + 7 xss + 6 sqli + 5 idor + 5 ssrf + 8 detection_engine, minus 1 orchestrator adjustment)
+## Test count (after S4)
+- Total: 139 / 139 passing (10.3s)
+- Session-4 additions: 37 tests
+  - test_ai_registry.py (5) — factory: none->None, missing key->None, ollama no-key, unknown name raises
+  - test_ai_openai.py (5) — injected fake client, json_mode + fence strip, empty/sdk-error wrapping, custom base_url/key
+  - test_ai_anthropic.py (5) — same seam pattern; json_mode via prompt instruction (no response_format API)
+  - test_ai_ollama.py (9) — httpx-like fake client + requests.Session seam, /api/chat payload shape, format=json, fence strip, error wrapping, factory round-trip
+  - test_ai_analyzer.py (12) — FP analyzer verdicts, confidence delta + clamp, unknown verdict/non-JSON/provider-error fallbacks, payload mutation count/fallback/filtering
 
-## What's built
+## Commits this session
+- 37429d9 feat: AI provider protocol + OpenAI + Anthropic adapters (Task 4.1, 4.2, 4.3)
+- 3ecdf78 feat: Ollama provider adapter (Task 4.4)
+- c570e63 feat: AI false-positive reduction analyzer + payload mutation (Task 4.5, 4.6)
 
-### Session 1 (Scaffold) — done
-- Python 3.13 venv, project structure (`src/`, `tests/`, `wordlists/`), pyproject + ruff + pytest.
-- `src/config.py`: env-driven `Settings`.
-- `src/http_client.py`: shared `grab()` with retry adapter, politeness delay, TLS toggle.
-- `src/url_utils.py` + ownership confirmation prompt.
-- CLI skeleton with subcommands.
+## New files
+- src/ai_providers/base.py — AIProvider protocol (name, complete(prompt, json_mode, temperature)) + ProviderError + strip_code_fence()
+- src/ai_providers/registry.py — get_provider(settings, name=None): returns None when unconfigured (degraded mode), raises ProviderError on unknown names. Lazy adapter imports.
+- src/ai_providers/openai_provider.py — lazy openai SDK import, custom base_url passthrough, json_mode via response_format
+- src/ai_providers/anthropic_provider.py — lazy anthropic SDK import, json_mode via prompt instruction (API has no response_format), max_tokens 4096
+- src/ai_providers/ollama_provider.py — pure HTTP /api/chat, no SDK required; seams: http_client (httpx-like) or session (requests)
+- src/ai_providers/__init__.py — package marker
+- src/ai_analyzer.py — analyze_finding() + mutate_payloads()
 
-### Session 2 (Discovery) — done
-- `src/models.py`: `Endpoint`, `DiscoverySource`.
-- `src/crawler.py`: BeautifulSoup BFS with form extraction.
-- `src/ffuf_runner.py`: subprocess wrapper for `ffuf`.
-- `src/orchestrator.py`: `CrawlOrchestrator.run()` (crawler + optional ffuf).
-  - **Wrapped save format (post-T3.6):** `{schema_version, endpoint_count, endpoints: [...]}`.
-  - New helpers: `load_endpoints(path)` (handles wrapped + legacy bare-list), `ENDPOINTS_SCHEMA_VERSION = "1.0"`.
+## Key design decisions (S4)
+1. AIProvider protocol: single `complete(prompt, *, json_mode=False, temperature=0.2) -> str` — minimal surface, every adapter implements it; fakes in tests subclass it.
+2. Factory returns None (not an exception) when AI unconfigured — downstream features degrade to detection-only mode. Unknown provider names raise ProviderError with a clear message.
+3. Lazy SDK imports in adapters: package imports and works (incl. Ollama path) with zero SDKs installed; ProviderError with install hint raised only on first use.
+4. Test seams: every adapter accepts an injected fake client (openai/Anthropic) or http_client/session (Ollama) — 100% offline testability, no network/mocks of sys.modules needed except one base-url test.
+5. Ollama uses /api/chat (native format with `format: json` flag for JSON mode), NOT the OpenAI-compat endpoint — native endpoint is simpler and supports structured output.
+6. analyze_finding() returns a NEW Finding with confidence adjusted by clamped [-0.5, +0.5] delta; verdict + reasoning + delta stored in finding.raw (ai_verdict/ai_reasoning/ai_confidence_adj/ai_false_positive). Original untouched on any failure (provider error, non-JSON, unknown verdict).
+7. mutate_payloads() returns [original] on any failure — caller always has a payload to try; dedups + filters empties + caps at requested count.
+8. All AI errors log a warning and degrade gracefully — AI is an enhancement, never a single point of failure.
 
-### Session 3 (Detection) — done
-- `src/vuln_models.py`: `Finding` dataclass with `to_dict` / `from_dict`.
-- `src/detectors/` package:
-  - `base.py`: `Detector` ABC + categories `XSS / SQLI / IDOR / SSRF` + `build_session` helper.
-  - `registry.py`: `@register` decorator + `build_detectors(settings, session=None, categories=None)`.
-  - `xss.py`: reflected-XSS via probe-then-payload.
-  - `sqli.py`: error-based with baseline diffing, custom no-500-retry session.
-  - `idor.py`: ID-heuristic parameter sweep, resource-response comparison.
-  - `ssrf.py`: loopback callback injection + token echo.
-- `src/detection_engine.py`:
-  - `run_detection(endpoints, settings, categories)`
-  - `_dedupe(findings)`: keep highest-confidence per `(category, url, param)`.
-  - `run_detection_from_file(...)`: end-to-end → `findings.json`.
-  - `summarize(report)`: human one-liner.
-  - Diagnostic findings on detector crash (engine never dies).
+## Config fields used (from src/config.py)
+- ai_provider: none|openai|anthropic|ollama (validated at Settings construction)
+- openai_api_key, openai_model (default gpt-4o-mini), openai_base_url
+- anthropic_api_key, anthropic_model (default claude-sonnet-4-5), anthropic_base_url
+- ollama_model (default llama3.2), ollama_base_url (default http://localhost:11434)
 
-## Output produced
-- **endpoints.json** (wrapped): `{schema_version, endpoint_count, endpoints: [...]}` — generated by orchestrator.
-- **findings.json**: `{schema_version, endpoints_schema_version, endpoint_count, finding_count, findings: [...]}` — generated by detection engine.
+## Session 5 plan (reporting + integration)
+- T5.1: findings model + CVSS-like severity scoring (severity.py: score Finding by category heuristics, evidence strength, confidence; output 0-10 + label)
+- T5.2: Markdown report generator (report_md.py: findings table, per-finding detail, remediation, severity summary)
+- T5.3: PDF report generator (reportlab or fpdf — user asked for PDFs originally)
+- T5.4: AI report writer (exec summary + remediation via ai_analyzer/provider)
+- T5.5: End-to-end 'scan full' integration (CLI: crawl -> detect -> analyze -> report in one command)
 
-## Session 4 plan (AI providers)
-
-### T4.1 — AI provider protocol + factory
-- New file `src/ai_providers/base.py`: abstract `AIProvider` with `complete(prompt, *, json_mode=False, temperature=0.2) -> str`.
-- New file `src/ai_providers/registry.py`: `get_provider(name: str) -> AIProvider`.
-- Provider selection via `Settings.ai_provider` (`openai` / `anthropic` / `ollama`); factory returns None-safe stub when no key configured (so engine works offline).
-
-### T4.2 — OpenAI adapter
-- `src/ai_providers/openai_provider.py` using `openai` SDK (>=1.x).
-- Reads `OPENAI_API_KEY`, `OPENAI_MODEL`, `OPENAI_BASE_URL` from Settings.
-- JSON-mode flag forwards to response_format.
-
-### T4.3 — Anthropic adapter
-- `src/ai_providers/anthropic_provider.py` using `anthropic` SDK.
-- Reads `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`.
-
-### T4.4 — Ollama adapter
-- `src/ai_providers/ollama_provider.py` using `requests` to local `http://localhost:11434/api/generate`.
-- Reads `OLLAMA_BASE_URL`, `OLLAMA_MODEL`.
-
-### T4.5 — False-positive analyzer
-- `src/ai_providers/analyzer.py`: `analyze_findings(findings, provider) -> findings_with_ai_metadata`.
-- Prompt template asks the model: per-finding confidence adjustment, FP reason, exploitability assessment.
-- Provider-agnostic: takes any `AIProvider`.
-
-### T4.6 — Payload mutation
-- `src/ai_providers/mutator.py`: `mutate_payload(category, payload, provider) -> list[str]`.
-- Asks model for WAF-bypassing variants of an existing payload.
-
-## Files to create (S4)
-```
-src/ai_providers/__init__.py
-src/ai_providers/base.py
-src/ai_providers/registry.py
-src/ai_providers/openai_provider.py
-src/ai_providers/anthropic_provider.py
-src/ai_providers/ollama_provider.py
-src/ai_providers/analyzer.py
-src/ai_providers/mutator.py
-tests/test_ai_base.py
-tests/test_ai_registry.py
-tests/test_ai_openai.py
-tests/test_ai_anthropic.py
-tests/test_ai_ollama.py
-tests/test_ai_analyzer.py
-tests/test_ai_mutator.py
-```
-
-## Conventions carried forward
-- Detector helpers prefixed with `_` are private static/instance methods (use `# type: ignore[attr-defined]` in tests).
-- Operator-precedence trap: `resp.ok or A and B` ≠ `(resp.ok or A) and B`; use parentheses.
-- The retry adapter by default treats 5xx as retryable. SQLi needs no-retry-on-500, hence the per-detector custom session.
-- IDOR is opt-in only (it's a more sensitive detector that usually requires auth context).
-- SSRF callback URL must be controlled by the operator; never point at third-party hosts.
-
-## Resume instructions
-1. Read this STATE.md.
-2. `cd /home/illupak/Projects/AI-Powered-tool && source .venv/bin/activate`
-3. `python -m pytest -q` — should report 102 passing.
-4. Begin T4.1 with the protocol + factory.
+## Remaining
+- S5: T5.1-T5.5 (5 tasks)
+- S6: hardening (rate limit, scope enforcement, wordlists, stealth, plugins, cache, logging)
