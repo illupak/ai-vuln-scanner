@@ -85,8 +85,12 @@ def fake_http(monkeypatch):
 
     original_init = Crawler.__init__
 
-    def patched_init(self, settings=None, *, session=None, crawler=None):
-        original_init(self, settings=settings, session=session or FakeHTTPSession())
+    def patched_init(self, settings=None, *, session=None, crawler=None, limiter=None, **kwargs):
+        original_init(
+            self, settings=settings,
+            session=session or FakeHTTPSession(),
+            limiter=limiter,
+        )
 
     monkeypatch.setattr(Crawler, "__init__", patched_init)
 

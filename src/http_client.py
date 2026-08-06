@@ -21,6 +21,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from src.config import Settings, load_settings
+from src.rate_limit import RateLimiter, host_of
 
 DEFAULT_USER_AGENT = (
     "AI-VulnScanner/0.1 (+https://example.invalid/research) "
@@ -94,6 +95,7 @@ def grab(
     session: requests.Session | None = None,
     settings: Settings | None = None,
     raise_for_status: bool = True,
+    limiter: RateLimiter | None = None,
     **kwargs,
 ) -> Response:
     """Fetch a URL and return a normalized Response.
@@ -102,10 +104,15 @@ def grab(
     4xx/5xx so callers can fall through cleanly. Detectors that *want* to
     see error pages (e.g. SQLi, where 500 + DB error body is the signal)
     pass raise_for_status=False.
+
+    If `limiter` is provided, the request is gated by the per-host
+    token-bucket before being issued. This is the S6 polite-crawl path.
     """
     settings = settings or load_settings()
     session = session or build_session(settings)
     kwargs.setdefault("timeout", settings.http_timeout)
+    if limiter is not None:
+        limiter.acquire(host_of(url))
     response = session.get(url, **kwargs)
     if raise_for_status:
         response.raise_for_status()
@@ -116,14 +123,26 @@ def get_with_delay(
     url: str,
     session: requests.Session | None = None,
     settings: Settings | None = None,
+    limiter: RateLimiter | None = None,
     **kwargs,
 ) -> Response:
-    """grab() plus a small politeness delay before the request."""
+    """grab() plus a small politeness delay before the request.
+
+    If `limiter` is provided it gates the request AND overrides the flat
+    `request_delay` (token-bucket is more accurate than a flat sleep).
+    """
     settings = settings or load_settings()
-    delay = settings.request_delay
-    if delay > 0:
-        time.sleep(delay)
-    return grab(url, session=session, settings=settings, **kwargs)
+    if limiter is None and settings.request_delay > 0:
+        time.sleep(settings.request_delay)
+    return grab(url, session=session, settings=settings, limiter=limiter, **kwargs)
+
+
+def default_limiter(settings: Settings | None = None) -> RateLimiter:
+    """Build a RateLimiter from Settings.request_delay (tokens/sec)."""
+    settings = settings or load_settings()
+    # request_delay is a flat wait; convert to rate (req/sec).
+    rate = 1.0 / settings.request_delay if settings.request_delay > 0 else 0.0
+    return RateLimiter(rate=rate)
 
 
 def absolute_url(base: str, reference: str) -> str:

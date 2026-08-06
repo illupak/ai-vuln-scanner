@@ -20,6 +20,7 @@ from bs4 import BeautifulSoup
 
 from src.config import Settings, load_settings
 from src.http_client import Response, build_session, grab
+from src.rate_limit import RateLimiter
 
 log = logging.getLogger(__name__)
 
@@ -91,10 +92,12 @@ class Crawler:
         session: requests.Session | None = None,
         settings: Settings | None = None,
         config: CrawlConfig | None = None,
+        limiter: RateLimiter | None = None,
     ) -> None:
         self._settings = settings or load_settings()
         self._session = session or build_session(self._settings)
         self._config = config or CrawlConfig()
+        self._limiter = limiter
         self._errors: list[str] = []
         self._disallowed_prefixes: list[str] = []
         self._robots_fetched = False
@@ -147,7 +150,10 @@ class Crawler:
         """GET a URL; return the normalized Response even on HTTP errors.
         Returns None and records a message on network-level failures."""
         try:
-            return grab(url, session=self._session, settings=self._settings)
+            return grab(
+                url, session=self._session, settings=self._settings,
+                limiter=self._limiter,
+            )
         except requests.HTTPError as exc:
             if exc.response is not None:
                 return Response.from_requests(exc.response)
