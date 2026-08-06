@@ -1,15 +1,24 @@
 """Command-line entry point for the AI vuln scanner.
 
-Session 1 scope: proves the pipeline config -> URL validation -> authorization
-gate -> handoff. Crawl/detect/report subcommands are stubbed and filled in
-during later sessions.
+Wires together every stage: crawl -> detect -> AI analysis -> reports.
+Subcommands:
+  scan <url> [--stage full|crawl|detect|report] [--output-dir DIR]
+  report <findings.json> [--output-dir DIR] [--no-pdf]
+  crawl <url> [--output-dir DIR]
 """
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 
 from src.config import ConfigError, load_settings
+from src.pipeline import (
+    run_crawl_stage,
+    run_detect_stage,
+    run_full_scan,
+    run_report_stage,
+)
 from src.url_utils import confirm_authorization, parse_and_normalize
 
 __version__ = "0.1.0"
@@ -21,6 +30,10 @@ def _build_parser() -> argparse.ArgumentParser:
         description="AI-Powered Web Application Vulnerability Scanner & Pentesting Assistant.",
     )
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument(
+        "-v", "--verbose", action="store_true",
+        help="enable debug logging",
+    )
     sub = p.add_subparsers(dest="command", required=False)
 
     scan = sub.add_parser("scan", help="crawl + detect + analyze (full or staged)")
@@ -31,19 +44,77 @@ def _build_parser() -> argparse.ArgumentParser:
         default="full",
         help="which stage(s) to run (default: full)",
     )
+    scan.add_argument(
+        "--output-dir", default=None,
+        help="where to write artefacts (default: ~/.ai-vuln-scan/scan-<timestamp>)",
+    )
+    scan.add_argument(
+        "--no-pdf", action="store_true",
+        help="skip PDF generation in the report stage",
+    )
+    scan.add_argument(
+        "--no-ai", action="store_true",
+        help="disable AI analyzer + report augmentation",
+    )
+    scan.add_argument(
+        "--use-ffuf", action="store_true",
+        help="also run ffuf content discovery during crawl",
+    )
+    scan.add_argument(
+        "--wordlist", default=None,
+        help="path to ffuf wordlist (required if --use-ffuf is set)",
+    )
 
-    report = sub.add_parser("report", help="generate a report from existing findings")
+    report = sub.add_parser(
+        "report", help="generate a report from existing findings.json",
+    )
     report.add_argument("findings", help="path to findings.json")
+    report.add_argument(
+        "--target", default="unknown",
+        help="target URL recorded in the report header",
+    )
+    report.add_argument(
+        "--output-dir", default=None,
+        help="directory to write report.{md,pdf} into (default: alongside findings.json)",
+    )
+    report.add_argument(
+        "--no-pdf", action="store_true",
+        help="skip PDF generation",
+    )
+    report.add_argument(
+        "--no-ai", action="store_true",
+        help="disable AI report augmentation",
+    )
 
-    crawl = sub.add_parser("crawl", help="crawl endpoints only (returns crawl json)")
+    crawl = sub.add_parser("crawl", help="crawl endpoints only (writes endpoints.json)")
     crawl.add_argument("url", help="target URL")
+    crawl.add_argument(
+        "--output-dir", default=None,
+        help="where to write endpoints.json (default: ~/.ai-vuln-scan/scan-<timestamp>)",
+    )
+    crawl.add_argument(
+        "--use-ffuf", action="store_true",
+        help="also run ffuf content discovery",
+    )
+    crawl.add_argument(
+        "--wordlist", default=None,
+        help="path to ffuf wordlist (required if --use-ffuf is set)",
+    )
 
     return p
 
 
-def _run_scan(url: str, stage: str) -> int:
+def _configure_logging(verbose: bool) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+
+def _run_scan(args: argparse.Namespace) -> int:
+    _configure_logging(args.verbose)
     settings = load_settings()
-    target = parse_and_normalize(url)
+    target = parse_and_normalize(args.url)
 
     if not confirm_authorization(target):
         print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)
@@ -51,26 +122,99 @@ def _run_scan(url: str, stage: str) -> int:
 
     print(f"\n[+] target     : {target}")
     print(f"[+] ai_provider: {settings.ai_provider}")
-    print(f"[+] stage     : {stage}")
+    print(f"[+] stage      : {args.stage}")
 
-    if stage in {"full", "crawl"}:
-        msg = "Crawling is implemented in Session 2 (Task 2.1-2.4)."
-    elif stage == "detect":
-        msg = "Detection engines land in Session 3 (Task 3.1-3.6)."
-    else:  # report
-        msg = "Reporting lands in Session 5 (Tasks 5.1-5.5)."
-    print(f"[!] {msg} Nothing to run yet.")
+    stage = args.stage
+
+    if stage == "full":
+        result = run_full_scan(
+            target,
+            settings=settings,
+            output_dir=args.output_dir,
+            write_pdf=not args.no_pdf,
+            run_analyzer=not args.no_ai,
+            use_ffuf=args.use_ffuf,
+            wordlist=args.wordlist,
+        )
+        print(f"[+] endpoints  : {result.endpoint_count} -> {result.endpoints_path}")
+        print(f"[+] findings   : {result.finding_count} -> {result.findings_path}")
+        print(f"[+] report.md  : {result.report_md_path}")
+        print(f"[+] report.pdf : {result.report_pdf_path}")
+        return 0
+
+    if stage == "crawl":
+        endpoints, path = run_crawl_stage(
+            target, settings, args.output_dir,
+            use_ffuf=args.use_ffuf, wordlist=args.wordlist,
+        )
+        print(f"[+] {len(endpoints)} endpoints -> {path}")
+        return 0
+
+    if stage == "detect":
+        if not args.output_dir:
+            print("[!] --output-dir required for --stage detect", file=sys.stderr)
+            return 2
+        from src.orchestrator import load_endpoints
+        endpoints_path = args.output_dir + "/endpoints.json"
+        endpoints = load_endpoints(endpoints_path)
+        findings_path, _ = run_detect_stage(
+            endpoints_path, args.output_dir, settings=settings,
+        )
+        print(f"[+] {len(endpoints)} endpoints scanned -> {findings_path}")
+        return 0
+
+    # stage == "report"
+    if not args.output_dir:
+        print("[!] --output-dir required for --stage report", file=sys.stderr)
+        return 2
+    from src.orchestrator import load_endpoints
+    endpoints_path = args.output_dir + "/endpoints.json"
+    if not (args.output_dir and __import__("os").path.exists(endpoints_path)):
+        # Without endpoints we still can produce a report from findings.
+        endpoints = []
+    else:
+        endpoints = load_endpoints(endpoints_path)
+    md_path, pdf_path = run_report_stage(
+        args.output_dir + "/findings.json",
+        args.output_dir, settings, target_url=target,
+        write_pdf=not args.no_pdf,
+    )
+    print(f"[+] report.md  : {md_path}")
+    print(f"[+] report.pdf : {pdf_path}")
     return 0
 
 
-def _run_report(path: str) -> int:
-    print(f"[report] (skeleton) findings file: {path}. Real report lands in Session 5.")
+def _run_report(args: argparse.Namespace) -> int:
+    _configure_logging(args.verbose)
+    settings = load_settings()
+    from pathlib import Path
+    findings_path = Path(args.findings).resolve()
+    if not findings_path.exists():
+        print(f"[!] findings file not found: {findings_path}", file=sys.stderr)
+        return 2
+    out_dir = Path(args.output_dir) if args.output_dir else findings_path.parent
+    provider = None if args.no_ai else None  # factory will resolve from settings
+    md_path, pdf_path = run_report_stage(
+        str(findings_path), out_dir, settings,
+        target_url=args.target, provider=provider, write_pdf=not args.no_pdf,
+    )
+    print(f"[+] report.md  : {md_path}")
+    print(f"[+] report.pdf : {pdf_path}")
     return 0
 
 
-def _run_crawl(url: str) -> int:
-    target = parse_and_normalize(url)
-    print(f"[crawl] (skeleton) normalized target: {target}. ffuf/BS4 crawl lands in Session 2.")
+def _run_crawl(args: argparse.Namespace) -> int:
+    _configure_logging(args.verbose)
+    settings = load_settings()
+    target = parse_and_normalize(args.url)
+    if not confirm_authorization(target):
+        print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)
+        return 1
+    endpoints, path = run_crawl_stage(
+        target, settings, args.output_dir,
+        use_ffuf=args.use_ffuf, wordlist=args.wordlist,
+    )
+    print(f"[+] {len(endpoints)} endpoints -> {path}")
     return 0
 
 
@@ -80,11 +224,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "scan":
-            return _run_scan(args.url, args.stage)
+            return _run_scan(args)
         if args.command == "report":
-            return _run_report(args.findings)
+            return _run_report(args)
         if args.command == "crawl":
-            return _run_crawl(args.url)
+            return _run_crawl(args)
     except ConfigError as exc:
         print(f"[config] {exc}", file=sys.stderr)
         return 2
@@ -92,7 +236,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[error] {exc}", file=sys.stderr)
         return 1
 
-    # no command -> show help
     parser.print_help()
     return 0
 
