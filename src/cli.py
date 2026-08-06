@@ -77,6 +77,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--scope-paths", action="append", default=[],
         help="path prefix to allow (repeatable); other paths are skipped",
     )
+    scan.add_argument(
+        "--plugins-dir", default=None,
+        help="directory of *.py detector/provider plugins to load",
+    )
 
     report = sub.add_parser(
         "report", help="generate a report from existing findings.json",
@@ -162,6 +166,16 @@ def _run_scan(args: argparse.Namespace) -> int:
     print(f"[+] stage      : {args.stage}")
 
     scope = _scope_from_args(target, args)
+    plugins_dir = getattr(args, "plugins_dir", None) or settings.plugins_dir
+    if plugins_dir:
+        from src.plugins import load_plugins
+        results = load_plugins(plugins_dir)
+        failed = [r.name for r in results if not r.loaded]
+        if failed:
+            print(f"[!] {len(failed)} plugin(s) failed: {', '.join(failed)}",
+                  file=sys.stderr)
+        elif results:
+            print(f"[+] plugins: {len(results)} loaded from {plugins_dir}")
 
     stage = args.stage
 
