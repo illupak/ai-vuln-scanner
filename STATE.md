@@ -1,52 +1,67 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 5 complete (reporting + full pipeline). Session 6 (hardening) is next.
+## Status: Session 6 (hardening) COMPLETE. All S6 tasks 6.1–6.7 done & committed.
 
 ---
 
-## Test count (after S5)
-- Total: **218 / 218 passing** (9.4s). Working tree clean.
-- Session-5 additions: **79 tests**
-  - test_severity.py (14) — category base scores, confidence penalty, evidence markers, AI-FP low-cap, adjacent-band bump for rich evidence, clamp 0-10, label bands, severity_summary counts
-  - test_report_md.py (11) — header/target/tool, exec summary + severity counts, findings table, per-finding detail, table escaping of pipes, info band; write_markdown_report returns content
-  - test_report_pdf.py (8) — reportlab: valid %PDF magic, multi-page, escapes/unicode, AI notes, write_pdf path
-  - test_ai_report_writer.py (16) — augment_report (global exec summary + remediation_notes), no-provider/no-findings defaults, code-fence strip, invalid/non-dict JSON + provider-error fallbacks, evidence truncation, severity-total prompt; annotate_findings per-finding remediation/rationale, error isolation, existing-raw preservation, partial JSON
-  - test_pipeline.py (14) — run_crawl_stage / run_detect_stage / run_report_stage / run_full_scan with injected FakeHTTPSession (offline); PipelineResult.to_dict; no-AI-degradation path
-  - test_cli.py (24) — help/version/help-text, scan --stage full/crawl/detect/report, --output-dir, --no-pdf, --no-ai, report subcommand (missing file, alongside findings, no-pdf), crawl subcommand, auth abort, invalid URL, verbose flag
+## Test count (after S6)
+- Total: **313 / 313 passing** (~56s). Working tree clean.
+- Session-6 additions (this sprint): **95 tests** across new suites + existing growth:
+  - S6.1 test_rate_limit.py — per-host token-bucket, burst cap, reset/trim
+  - S6.2 test_scope.py — allowed hosts / deny patterns / path prefixes
+  - S6.3 test_ffuf_wordlist.py — resolve_wordlist chain (explicit → setting → bundled)
+  - S6.4 test_stealth.py — UA rotation per request, session proxy wiring
+  - S6.5 test_plugins.py — fault-tolerant loader, register_provider validation, get_provider(name=)
+  - S6.6 test_cache.py — ScanKey digest, save/load roundtrip, offline replay, write-through cache, CacheMissError
+  - S6.7 test_logging.py — LOG_LEVEL env, JSON-lines formatter, file handler, audit trail, errors-swallowed
+  - plus growth in test_config / test_cli / test_pipeline
 
-## Commits this session
-- feat: CVSS-like severity scoring (Task 5.1)
-- feat: Markdown report generator (Task 5.2)
-- feat: PDF report generator via reportlab (Task 5.3)
-- feat: AI report writer (exec summary + per-finding remediation) (Task 5.4)
-- feat: end-to-end scan pipeline + CLI integration (Task 5.5)
+## Commits this session (S6, feature branch-less on master)
+- feat(S6.T1): per-host token-bucket RateLimiter wired into crawl + grab
+- feat(S6.T2): scope enforcement (Scope class, crawler gating, CLI flags)
+- feat(S6.T3): wordlist management (bundled common/api lists, resolve_wordlist, ffuf auto-resolution)
+- feat(S6.T4): stealth (browser UA rotation per request, optional HTTP proxy)
+- feat(S6.T5): plugin architecture (fault-tolerant loader, provider registration, PLUGINS_DIR/--plugins-dir)
+- feat(S6.T6): scan cache + offline replay (endpoints/findings cache, ScanKey, --offline/--no-cache/--cache-dir)
+- feat(S6.T7): structured logging (LOG_LEVEL, log file, JSON-lines), audit trail (AUDIT_LOG), CLI flags
 
-## New files
-- src/severity.py — CATEGORY_BASE dict, label bands, score_finding (base + confidence penalty + evidence-marker bonus + AI-FP cap) -> float + label, severity_summary
-- src/report_md.py — ReportContext dataclass, generate_markdown, write_markdown_report
-- src/report_pdf.py — reportlab Platypus generator: title/metadata, exec summary table, findings summary table, per-finding sections, methodology
-- src/ai_report_writer.py — augment_report (global exec summary + remediation_notes via AI) + annotate_findings (per-finding ai_remediation + ai_rationale into Finding.raw)
-- src/pipeline.py — run_crawl_stage, run_detect_stage, run_report_stage, run_full_scan; PipelineResult dataclass; _default_output_dir (~/.ai-vuln-scan/scan-<UTC timestamp>)
+## New files (S6)
+- src/rate_limit.py — RateLimiter; per-host token bucket
+- src/scope.py — Scope class + crawler gating
+- src/ffuf_runner.py — subprocess ffuf wrapper (discovery was added earlier; wordlist resolution lives here/T3)
+- src/cache.py — ScanCache filesystem store, ScanKey (sha256 digest), CacheMissError
+- src/logging_setup.py — setup_logging, StructuredFormatter (JSON-lines), audit()/reset_logging()
+- src/plugins.py — load_plugins(dir) fault-tolerant loader
+- wordlists/common.txt (82), wordlists/api.txt (69)
+- tests/test_rate_limit.py, test_scope.py, test_ffuf_wordlist.py, test_stealth.py,
+  test_plugins.py, test_cache.py, test_logging.py
 
 ## CLI now live (src/cli.py)
-- `scan <url> [--stage full|crawl|detect|report] [--output-dir D] [--no-pdf] [--no-ai] [--use-ffuf] [--wordlist W]`
-  - full = crawl -> detect -> AI-analyze -> write endpoints.json, findings.json, report.md, report.pdf
+- `scan <url> [--stage full|crawl|detect|report] [--output-dir D] [--no-pdf] [--no-ai]
+   [--use-ffuf] [--wordlist W] [--scope-allow H] [--scope-deny RX] [--scope-paths P]
+   [--plugins-dir D] [--offline] [--no-cache] [--cache-dir D]
+   [--log-level L] [--log-file F] [--audit-log F] [--json-logs]`
 - `report <findings.json> [--target URL] [--output-dir D] [--no-pdf] [--no-ai]`
-- `crawl <url> [--output-dir D] [--use-ffuf] [--wordlist W]`
+- `crawl <url> [--output-dir D] [--use-ffuf] [--wordlist W] [--scope-*]`
+- (built-in security) ownership confirmation prompt before every scan
 
-## Key design decisions (S5)
-1. ReportContext bridges AI (augment_report) and renderers (report_md/report_pdf). Both markdown and PDF render from the same ctx + findings, so outputs always agree.
-2. Severity is a deterministic CVSS-like heuristic: category base score probability → confidence penalty → evidence-marker bonus (ORA-xxx/db errors, XSS tags, SSRF/IDOR objects), clamped 0-10. AI-false-positive caps the score into Low/Info.
-3. Per-finding AI remediation is stored in Finding.raw (ai_verdict/ai_reasoning/ai_confidence_adj/ai_false_positive from analyzer; ai_remediation/ai_rationale from report writer) and surfaced as "AI notes" in both reports.
-4. Pipeline is linear and explicit per stage; each stage is independently callable/reusable (crawl-only, detect-only, report-only). Stage output files follow fixed names so stages compose.
-5. FakeHTTPSession(request Session subclass) + monkeypatch Crawler.__init__ for 100% offline E2E tests — no network in the suite.
-6. CLI resolves AI provider from Settings via get_provider(None) by default; add_flags: --no-ai uses None; factory returns None when unconfigured => reports still generate in detection-only mode. No crash without AI.
+## Key design decisions (S6)
+1. **Scope (T2):** Scope class built from CLI allow/deny/path flags; crawler refuses off-origin + denied + disallowed-path URLs. Port bug fixed (netloc vs hostname) — scope compares normalized host netloc.
+2. **Wordlists (T3):** bundled lists live in wordlists/; resolve_wordlist chain: explicit arg → settings.ffuf_wordlist → bundled common.txt, else FfufError. Returns absolute paths (ffuf needs them).
+3. **Stealth (T4):** UA_POOL of browser-like User-Agents rotated per request behind settings.stealth_user_agents (default True); DEFAULT_USER_AGENT fallback; http_proxy applied at session.proxies; grab(settings) sets the chosen UA.
+4. **Plugins (T5):** src/plugins.py loads every *.py in plugins_dir (skipping _private); central registry dict; @register_provider(cls); get_provider(settings, name=...) resolves plugin providers; provider classes must accept settings=None (constructor convention); one bad plugin cannot kill a scan — wrapped import errors.
+5. **Caching/offline (T6):** ScanCache stores endpoints.json+findings.json under a digest key (target+use_ffuf+scope). Online scans write-through; `--offline` replays endpoints AND findings with zero network (no crawl/detect/AI). CacheMissError -> CLI rc=3 with helpful message. Cached files use the same wrapped format as save_results, so load_endpoints works on them.
+6. **Logging (T7):** LOG_LEVEL/LOG_FILE/AUDIT_LOG/LOG_JSON env; CLI overrides. Audit trail always JSON-lines regardless of log_json, append-only, survives log rotation. audit() no-ops until setup_logging (library callers don't pollute home). Worker pools: audit never raises.
 
-## Remaining (Session 6 — hardening)
-- Rate limiting / polite crawling (request delay already configurable: request_delay)
-- Scope enforcement (stay within target origin/path)
-- Wordlist management (bundled common list; ffuf_wordlist config)
-- Stealth (UA rotation, optional headless/proxy)
-- Plugin architecture (registry of detectors/ai-adapters)
-- Caching (+ offline replay of endpoints/findings)
-- Structured logging (already: _configure_logging verbose; formalize LOG_LEVEL, log files)
+## Next / proposed Session 7 (post-hardening feature work)
+- Vulnerability detection breadth (CSRF, SSTI, LFI/RFI, open redirect)
+- Options/subcommands polish; colored/pretty CLI output
+- Parallel endpoint detection (thread pool) + per-host rate-limit already in place
+- Config file (TOML/YAML) in addition to env
+- Pip package / console entrypoint
+- Scan-persistence readback: `scan --from <dir>` to rebuild report from a prior run
+
+## How to resume
+1. Read STATE.md + memory note in system prompt.
+2. Confirm the project folder + protocol (multisession-project-workflow: STATE.md handoff + per-task git commits).
+3. Next task can be picked from "Proposed Session 7" or user direction.
