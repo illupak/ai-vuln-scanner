@@ -1,55 +1,52 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 4 complete (AI providers). Session 5 (reporting) ready to begin.
+## Status: Session 5 complete (reporting + full pipeline). Session 6 (hardening) is next.
 
 ---
 
-## Test count (after S4)
-- Total: 139 / 139 passing (10.3s)
-- Session-4 additions: 37 tests
-  - test_ai_registry.py (5) — factory: none->None, missing key->None, ollama no-key, unknown name raises
-  - test_ai_openai.py (5) — injected fake client, json_mode + fence strip, empty/sdk-error wrapping, custom base_url/key
-  - test_ai_anthropic.py (5) — same seam pattern; json_mode via prompt instruction (no response_format API)
-  - test_ai_ollama.py (9) — httpx-like fake client + requests.Session seam, /api/chat payload shape, format=json, fence strip, error wrapping, factory round-trip
-  - test_ai_analyzer.py (12) — FP analyzer verdicts, confidence delta + clamp, unknown verdict/non-JSON/provider-error fallbacks, payload mutation count/fallback/filtering
+## Test count (after S5)
+- Total: **218 / 218 passing** (9.4s). Working tree clean.
+- Session-5 additions: **79 tests**
+  - test_severity.py (14) — category base scores, confidence penalty, evidence markers, AI-FP low-cap, adjacent-band bump for rich evidence, clamp 0-10, label bands, severity_summary counts
+  - test_report_md.py (11) — header/target/tool, exec summary + severity counts, findings table, per-finding detail, table escaping of pipes, info band; write_markdown_report returns content
+  - test_report_pdf.py (8) — reportlab: valid %PDF magic, multi-page, escapes/unicode, AI notes, write_pdf path
+  - test_ai_report_writer.py (16) — augment_report (global exec summary + remediation_notes), no-provider/no-findings defaults, code-fence strip, invalid/non-dict JSON + provider-error fallbacks, evidence truncation, severity-total prompt; annotate_findings per-finding remediation/rationale, error isolation, existing-raw preservation, partial JSON
+  - test_pipeline.py (14) — run_crawl_stage / run_detect_stage / run_report_stage / run_full_scan with injected FakeHTTPSession (offline); PipelineResult.to_dict; no-AI-degradation path
+  - test_cli.py (24) — help/version/help-text, scan --stage full/crawl/detect/report, --output-dir, --no-pdf, --no-ai, report subcommand (missing file, alongside findings, no-pdf), crawl subcommand, auth abort, invalid URL, verbose flag
 
 ## Commits this session
-- 37429d9 feat: AI provider protocol + OpenAI + Anthropic adapters (Task 4.1, 4.2, 4.3)
-- 3ecdf78 feat: Ollama provider adapter (Task 4.4)
-- c570e63 feat: AI false-positive reduction analyzer + payload mutation (Task 4.5, 4.6)
+- feat: CVSS-like severity scoring (Task 5.1)
+- feat: Markdown report generator (Task 5.2)
+- feat: PDF report generator via reportlab (Task 5.3)
+- feat: AI report writer (exec summary + per-finding remediation) (Task 5.4)
+- feat: end-to-end scan pipeline + CLI integration (Task 5.5)
 
 ## New files
-- src/ai_providers/base.py — AIProvider protocol (name, complete(prompt, json_mode, temperature)) + ProviderError + strip_code_fence()
-- src/ai_providers/registry.py — get_provider(settings, name=None): returns None when unconfigured (degraded mode), raises ProviderError on unknown names. Lazy adapter imports.
-- src/ai_providers/openai_provider.py — lazy openai SDK import, custom base_url passthrough, json_mode via response_format
-- src/ai_providers/anthropic_provider.py — lazy anthropic SDK import, json_mode via prompt instruction (API has no response_format), max_tokens 4096
-- src/ai_providers/ollama_provider.py — pure HTTP /api/chat, no SDK required; seams: http_client (httpx-like) or session (requests)
-- src/ai_providers/__init__.py — package marker
-- src/ai_analyzer.py — analyze_finding() + mutate_payloads()
+- src/severity.py — CATEGORY_BASE dict, label bands, score_finding (base + confidence penalty + evidence-marker bonus + AI-FP cap) -> float + label, severity_summary
+- src/report_md.py — ReportContext dataclass, generate_markdown, write_markdown_report
+- src/report_pdf.py — reportlab Platypus generator: title/metadata, exec summary table, findings summary table, per-finding sections, methodology
+- src/ai_report_writer.py — augment_report (global exec summary + remediation_notes via AI) + annotate_findings (per-finding ai_remediation + ai_rationale into Finding.raw)
+- src/pipeline.py — run_crawl_stage, run_detect_stage, run_report_stage, run_full_scan; PipelineResult dataclass; _default_output_dir (~/.ai-vuln-scan/scan-<UTC timestamp>)
 
-## Key design decisions (S4)
-1. AIProvider protocol: single `complete(prompt, *, json_mode=False, temperature=0.2) -> str` — minimal surface, every adapter implements it; fakes in tests subclass it.
-2. Factory returns None (not an exception) when AI unconfigured — downstream features degrade to detection-only mode. Unknown provider names raise ProviderError with a clear message.
-3. Lazy SDK imports in adapters: package imports and works (incl. Ollama path) with zero SDKs installed; ProviderError with install hint raised only on first use.
-4. Test seams: every adapter accepts an injected fake client (openai/Anthropic) or http_client/session (Ollama) — 100% offline testability, no network/mocks of sys.modules needed except one base-url test.
-5. Ollama uses /api/chat (native format with `format: json` flag for JSON mode), NOT the OpenAI-compat endpoint — native endpoint is simpler and supports structured output.
-6. analyze_finding() returns a NEW Finding with confidence adjusted by clamped [-0.5, +0.5] delta; verdict + reasoning + delta stored in finding.raw (ai_verdict/ai_reasoning/ai_confidence_adj/ai_false_positive). Original untouched on any failure (provider error, non-JSON, unknown verdict).
-7. mutate_payloads() returns [original] on any failure — caller always has a payload to try; dedups + filters empties + caps at requested count.
-8. All AI errors log a warning and degrade gracefully — AI is an enhancement, never a single point of failure.
+## CLI now live (src/cli.py)
+- `scan <url> [--stage full|crawl|detect|report] [--output-dir D] [--no-pdf] [--no-ai] [--use-ffuf] [--wordlist W]`
+  - full = crawl -> detect -> AI-analyze -> write endpoints.json, findings.json, report.md, report.pdf
+- `report <findings.json> [--target URL] [--output-dir D] [--no-pdf] [--no-ai]`
+- `crawl <url> [--output-dir D] [--use-ffuf] [--wordlist W]`
 
-## Config fields used (from src/config.py)
-- ai_provider: none|openai|anthropic|ollama (validated at Settings construction)
-- openai_api_key, openai_model (default gpt-4o-mini), openai_base_url
-- anthropic_api_key, anthropic_model (default claude-sonnet-4-5), anthropic_base_url
-- ollama_model (default llama3.2), ollama_base_url (default http://localhost:11434)
+## Key design decisions (S5)
+1. ReportContext bridges AI (augment_report) and renderers (report_md/report_pdf). Both markdown and PDF render from the same ctx + findings, so outputs always agree.
+2. Severity is a deterministic CVSS-like heuristic: category base score probability → confidence penalty → evidence-marker bonus (ORA-xxx/db errors, XSS tags, SSRF/IDOR objects), clamped 0-10. AI-false-positive caps the score into Low/Info.
+3. Per-finding AI remediation is stored in Finding.raw (ai_verdict/ai_reasoning/ai_confidence_adj/ai_false_positive from analyzer; ai_remediation/ai_rationale from report writer) and surfaced as "AI notes" in both reports.
+4. Pipeline is linear and explicit per stage; each stage is independently callable/reusable (crawl-only, detect-only, report-only). Stage output files follow fixed names so stages compose.
+5. FakeHTTPSession(request Session subclass) + monkeypatch Crawler.__init__ for 100% offline E2E tests — no network in the suite.
+6. CLI resolves AI provider from Settings via get_provider(None) by default; add_flags: --no-ai uses None; factory returns None when unconfigured => reports still generate in detection-only mode. No crash without AI.
 
-## Session 5 plan (reporting + integration)
-- T5.1: findings model + CVSS-like severity scoring (severity.py: score Finding by category heuristics, evidence strength, confidence; output 0-10 + label)
-- T5.2: Markdown report generator (report_md.py: findings table, per-finding detail, remediation, severity summary)
-- T5.3: PDF report generator (reportlab or fpdf — user asked for PDFs originally)
-- T5.4: AI report writer (exec summary + remediation via ai_analyzer/provider)
-- T5.5: End-to-end 'scan full' integration (CLI: crawl -> detect -> analyze -> report in one command)
-
-## Remaining
-- S5: T5.1-T5.5 (5 tasks)
-- S6: hardening (rate limit, scope enforcement, wordlists, stealth, plugins, cache, logging)
+## Remaining (Session 6 — hardening)
+- Rate limiting / polite crawling (request delay already configurable: request_delay)
+- Scope enforcement (stay within target origin/path)
+- Wordlist management (bundled common list; ffuf_wordlist config)
+- Stealth (UA rotation, optional headless/proxy)
+- Plugin architecture (registry of detectors/ai-adapters)
+- Caching (+ offline replay of endpoints/findings)
+- Structured logging (already: _configure_logging verbose; formalize LOG_LEVEL, log files)
