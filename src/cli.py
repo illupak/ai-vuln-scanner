@@ -62,7 +62,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--wordlist", default=None,
-        help="path to ffuf wordlist (required if --use-ffuf is set)",
+        help="ffuf wordlist path or bundled name (common.txt, api.txt); "
+             "defaults to FFUF_WORDLIST or bundled common.txt",
     )
     scan.add_argument(
         "--scope-allow", action="append", default=[],
@@ -110,7 +111,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     crawl.add_argument(
         "--wordlist", default=None,
-        help="path to ffuf wordlist (required if --use-ffuf is set)",
+        help="ffuf wordlist path or bundled name (common.txt, api.txt); "
+             "defaults to FFUF_WORDLIST or bundled common.txt",
     )
     crawl.add_argument(
         "--scope-allow", action="append", default=[],

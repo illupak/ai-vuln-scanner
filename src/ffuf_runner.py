@@ -21,6 +21,9 @@ from pathlib import Path
 
 DEFAULT_MATCH_STATUS = "200,204,301,302,307,401,403,405,500"
 
+# Directory that ships with the package so `--use-ffuf` works without a bundle.
+BUNDLED_WORDLISTS_DIR = Path(__file__).resolve().parent.parent / "wordlists"
+
 
 class FfufError(RuntimeError):
     """ffuf invocation or parsing failure."""
@@ -79,6 +82,45 @@ def _target_with_marker(url: str) -> str:
     if "FUZZ" in url:
         return url
     return url.rstrip("/") + "/FUZZ"
+
+
+def resolve_wordlist(
+    wordlist: str | Path | None,
+    *,
+    default: str | Path | None = None,
+    bundled_dir: Path | None = None,
+) -> Path:
+    """Resolve a wordlist reference to an existing file path.
+
+    Resolution order:
+      1. ``wordlist`` if it points at an existing file.
+      2. ``wordlist`` treated as a bare name inside the bundled ``wordlists/``.
+      3. ``default`` (e.g. ``Settings.ffuf_wordlist``) — same two rules.
+      4. The bundled ``common.txt`` as a last resort.
+
+    Raises :class:`FfufError` if nothing resolves to a readable file.
+    """
+    bundled_dir = bundled_dir or BUNDLED_WORDLISTS_DIR
+
+    def candidates(ref: str | Path | None) -> list[Path]:
+        if not ref:
+            return []
+        p = Path(ref)
+        out = [p]
+        if len(p.parts) == 1 and not p.is_absolute():  # bare name -> bundled
+            out.append(bundled_dir / p)
+        return out
+
+    tried: list[Path] = []
+    for ref in (wordlist, default, "common.txt"):
+        for cand in candidates(ref):
+            tried.append(cand)
+            if cand.is_file():
+                return cand.resolve()
+    raise FfufError(
+        "no wordlist found; pass --wordlist or set FFUF_WORDLIST. Tried: "
+        + ", ".join(str(p) for p in tried)
+    )
 
 
 def run_ffuf(

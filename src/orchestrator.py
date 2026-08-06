@@ -7,7 +7,7 @@ from pathlib import Path
 
 from src.config import Settings
 from src.crawler import Crawler, CrawlConfig
-from src.ffuf_runner import run_ffuf, FfufOptions, hits_to_urls
+from src.ffuf_runner import run_ffuf, FfufOptions, hits_to_urls, resolve_wordlist
 from src.http_client import default_limiter
 from src.models import Endpoint, DiscoverySource
 from src.rate_limit import RateLimiter
@@ -62,11 +62,14 @@ class CrawlOrchestrator:
             )
             endpoints[p.url] = ep
             
-        # 2. Optional ffuf
-        if use_ffuf and wordlist:
-            log.info("starting ffuf: %s with %s", url, wordlist)
+        # 2. Optional ffuf (wordlist resolved automatically from bundled lists).
+        if use_ffuf:
             try:
-                hits = run_ffuf(url, wordlist, binary=self.settings.ffuf_path)
+                resolved = resolve_wordlist(
+                    wordlist, default=self.settings.ffuf_wordlist
+                )
+                log.info("starting ffuf: %s with %s", url, resolved)
+                hits = run_ffuf(url, resolved, binary=self.settings.ffuf_path)
                 for h in hits:
                     if h.url not in endpoints:
                         endpoints[h.url] = Endpoint(
