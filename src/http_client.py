@@ -12,6 +12,7 @@ relies on.
 """
 from __future__ import annotations
 
+import itertools
 import time
 from dataclasses import dataclass
 from urllib.parse import urljoin
@@ -27,6 +28,24 @@ DEFAULT_USER_AGENT = (
     "AI-VulnScanner/0.1 (+https://example.invalid/research) "
     "security-testing-research"
 )
+
+# Browser-like UAs used for stealth rotation (STEALTH_USER_AGENTS=1).
+UA_POOL = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:127.0) "
+    "Gecko/20100101 Firefox/127.0",
+    "Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:127.0) "
+    "Gecko/20100101 Firefox/127.0",
+]
+
+_ua_cycle = itertools.cycle(UA_POOL)
 
 
 @dataclass
@@ -76,6 +95,7 @@ def build_session(settings: Settings | None = None,
     """Build a requests.Session configured from (load_settings if None).
 
     retry_statuses lets callers (e.g. SQLi) opt out of 500 retries.
+    If ``settings.http_proxy`` is set, all traffic is routed through it.
     """
     settings = settings or load_settings()
     session = requests.Session()
@@ -83,11 +103,21 @@ def build_session(settings: Settings | None = None,
         {"User-Agent": DEFAULT_USER_AGENT, "Accept": "*/*", "Accept-Language": "en"}
     )
     session.verify = settings.http_verify_tls
+    if settings.http_proxy:
+        session.proxies = {"http": settings.http_proxy, "https": settings.http_proxy}
     retry = _retry_on(retry_statuses)
     adapter = HTTPAdapter(max_retries=retry, pool_connections=10, pool_maxsize=20)
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     return session
+
+
+def pick_user_agent(settings: Settings | None = None) -> str:
+    """Rotate to a browser-like UA when stealth is on, else the scanner UA."""
+    settings = settings or load_settings()
+    if not settings.stealth_user_agents:
+        return DEFAULT_USER_AGENT
+    return next(_ua_cycle)
 
 
 def grab(
@@ -113,6 +143,12 @@ def grab(
     kwargs.setdefault("timeout", settings.http_timeout)
     if limiter is not None:
         limiter.acquire(host_of(url))
+    # Stealth: rotate the UA per request unless the caller pinned one.
+    headers = dict(kwargs.get("headers") or {})
+    if "User-Agent" not in headers and settings.stealth_user_agents:
+        headers["User-Agent"] = pick_user_agent(settings)
+    if headers:
+        kwargs["headers"] = headers
     response = session.get(url, **kwargs)
     if raise_for_status:
         response.raise_for_status()

@@ -45,6 +45,10 @@ class Settings:
     crawl_max_depth: int = 3
     request_delay: float = 0.5
 
+    # Stealth
+    stealth_user_agents: bool = True   # rotate browser-like UAs per request
+    http_proxy: str = ""               # e.g. "http://127.0.0.1:8080"
+
     # ffuf
     ffuf_wordlist: str = "wordlists/common.txt"
     ffuf_path: str = "ffuf"
@@ -94,6 +98,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         http_verify_tls=b("HTTP_VERIFY_TLS", True),
         crawl_max_depth=int(_get(e, "CRAWL_MAX_DEPTH", "3")),
         request_delay=f("REQUEST_DELAY", 0.5),
+        stealth_user_agents=b("STEALTH_USER_AGENTS", True),
+        http_proxy=_get(e, "HTTP_PROXY", ""),
         ffuf_wordlist=_get(e, "FFUF_WORDLIST", "wordlists/common.txt"),
         ffuf_path=_get(e, "FFUF_PATH", "ffuf"),
     )
