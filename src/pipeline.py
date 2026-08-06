@@ -32,6 +32,7 @@ from src.detection_engine import (
     run_detection,
     run_detection_from_file,
 )
+from src.logging_setup import audit
 from src.models import Endpoint
 from src.orchestrator import CrawlOrchestrator, load_endpoints
 from src.scope import Scope
@@ -170,6 +171,7 @@ def run_crawl_stage(
         cached = cache.load_endpoints(key) or []
         endpoints = [Endpoint.from_dict(item) for item in cached]
         _write_endpoints_payload(cached, path)
+        audit("crawl.offline_replay", target=target_url, endpoint_count=len(endpoints))
         return endpoints, path
 
     orch = CrawlOrchestrator(settings, scope=scope)
@@ -177,6 +179,8 @@ def run_crawl_stage(
     _write_endpoints(orch, endpoints, path)
     if cache is not None:
         cache.save(key, endpoints, [], extra_meta={"source": "crawl_stage"})
+    audit("crawl.complete", target=target_url,
+          endpoint_count=len(endpoints), use_ffuf=use_ffuf)
     return endpoints, path
 
 
@@ -219,6 +223,8 @@ def run_detect_stage(
             "finding_count": len(findings),
             "findings": [f.to_dict() for f in findings],
         }, indent=2, default=str))
+        audit("detect.offline_replay", target=target_url or "",
+              finding_count=len(findings))
         return findings_path, {
             "schema_version": "1.0",
             "endpoint_count": len(cache.load_endpoints(key) or []),
@@ -240,6 +246,8 @@ def run_detect_stage(
                        extra_meta={"source": "detect_stage"})
         except Exception as exc:  # cache write failures must not fail the scan
             logger.warning("cache write failed: %s", exc)
+    audit("detect.complete", target=target_url or "",
+          finding_count=len(report.get("findings", [])))
     return findings_path, report
 
 
@@ -313,6 +321,9 @@ def run_full_scan(
     out_dir = Path(output_dir) if output_dir else _default_output_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    audit("scan.start", target=target_url, offline=offline,
+          use_ffuf=use_ffuf, use_cache=use_cache)
+
     # 1. Crawl (skipped in offline mode — endpoints replayed from cache).
     endpoints, endpoints_path = run_crawl_stage(
         target_url, settings, out_dir, use_ffuf=use_ffuf, wordlist=wordlist,
@@ -359,6 +370,10 @@ def run_full_scan(
         generate_pdf(findings, str(pdf_path), ctx)
     else:
         pdf_path.write_bytes(b"")
+
+    audit("scan.complete", target=target_url, offline=offline,
+          endpoint_count=len(endpoints), finding_count=len(findings),
+          ai_provider=ai_name)
 
     return PipelineResult(
         output_dir=out_dir,

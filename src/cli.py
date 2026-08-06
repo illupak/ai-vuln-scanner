@@ -14,7 +14,7 @@ import os
 import sys
 
 from src.cache import CacheMissError
-from src.config import ConfigError, load_settings
+from src.config import ConfigError, Settings, load_settings
 from src.pipeline import (
     run_crawl_stage,
     run_detect_stage,
@@ -84,6 +84,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="directory of *.py detector/provider plugins to load",
     )
     scan.add_argument(
+        "--log-level", default=None,
+        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        help="override LOG_LEVEL for this run",
+    )
+    scan.add_argument(
+        "--log-file", default=None,
+        help="write application logs to this file (default: ~/.ai-vuln-scan/scanner.log)",
+    )
+    scan.add_argument(
+        "--audit-log", default=None,
+        help="append structured JSON audit events to this file "
+             "(default: ~/.ai-vuln-scan/audit.jsonl)",
+    )
+    scan.add_argument(
+        "--json-logs", action="store_true",
+        help="emit structured JSON-lines logs (console + file) instead of text",
+    )
+    scan.add_argument(
         "--offline", action="store_true",
         help="replay endpoints/findings from the cache — no network activity "
              "(fails if no cached scan matches)",
@@ -149,11 +167,10 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _configure_logging(verbose: bool) -> None:
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+def _configure_logging(settings: Settings, verbose: bool) -> None:
+    from src.logging_setup import setup_logging
+
+    setup_logging(settings, verbose=verbose)
 
 
 def _scope_from_args(target, args) -> "Scope | None":
@@ -168,8 +185,16 @@ def _scope_from_args(target, args) -> "Scope | None":
 
 
 def _run_scan(args: argparse.Namespace) -> int:
-    _configure_logging(args.verbose)
     settings = load_settings()
+    if getattr(args, "log_level", None):
+        settings.log_level = args.log_level
+    if getattr(args, "log_file", None):
+        settings.log_file = args.log_file
+    if getattr(args, "audit_log", None):
+        settings.audit_log = args.audit_log
+    if getattr(args, "json_logs", False):
+        settings.log_json = True
+    _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
 
     if not confirm_authorization(target):
@@ -280,8 +305,8 @@ def _run_stage(args, settings, target, scope, offline, use_cache, cache_dir) -> 
 
 
 def _run_report(args: argparse.Namespace) -> int:
-    _configure_logging(args.verbose)
     settings = load_settings()
+    _configure_logging(settings, args.verbose)
     from pathlib import Path
     findings_path = Path(args.findings).resolve()
     if not findings_path.exists():
@@ -299,8 +324,8 @@ def _run_report(args: argparse.Namespace) -> int:
 
 
 def _run_crawl(args: argparse.Namespace) -> int:
-    _configure_logging(args.verbose)
     settings = load_settings()
+    _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
     if not confirm_authorization(target):
         print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)

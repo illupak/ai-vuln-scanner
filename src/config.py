@@ -52,9 +52,17 @@ class Settings:
     # Plugins
     plugins_dir: str = ""              # dir of *.py detector/provider plugins
 
+    # Logging
+    log_level: str = "INFO"           # DEBUG|INFO|WARNING|ERROR|CRITICAL
+    log_file: str = ""                # path; "" -> ~/.ai-vuln-scan/scanner.log
+    audit_log: str = ""               # JSON-lines audit trail; "" -> default
+    log_json: bool = False            # emit JSON-lines (structured) instead of text
+
     # ffuf
     ffuf_wordlist: str = "wordlists/common.txt"
     ffuf_path: str = "ffuf"
+
+    _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
     def __post_init__(self) -> None:
         if self.ai_provider not in VALID_PROVIDERS:
@@ -62,6 +70,13 @@ class Settings:
                 f"Invalid AI_PROVIDER '{self.ai_provider}'. "
                 f"Choose one of: {', '.join(sorted(VALID_PROVIDERS))}"
             )
+        level = self.log_level.upper()
+        if level not in self._VALID_LOG_LEVELS:
+            raise ConfigError(
+                f"Invalid LOG_LEVEL '{self.log_level}'. "
+                f"Choose one of: {', '.join(sorted(self._VALID_LOG_LEVELS))}"
+            )
+        self.log_level = level
 
 
 def _get(env: dict[str, str], key: str, default: str) -> str:
@@ -104,6 +119,10 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         stealth_user_agents=b("STEALTH_USER_AGENTS", True),
         http_proxy=_get(e, "HTTP_PROXY", ""),
         plugins_dir=_get(e, "PLUGINS_DIR", ""),
+        log_level=_get(e, "LOG_LEVEL", "INFO"),
+        log_file=_get(e, "LOG_FILE", ""),
+        audit_log=_get(e, "AUDIT_LOG", ""),
+        log_json=b("LOG_JSON", False),
         ffuf_wordlist=_get(e, "FFUF_WORDLIST", "wordlists/common.txt"),
         ffuf_path=_get(e, "FFUF_PATH", "ffuf"),
     )
