@@ -70,7 +70,13 @@ class CrawlOrchestrator:
             for wl in wordlists:
                 try:
                     log.info("starting ffuf: %s with %s", url, wl)
-                    hits = run_ffuf(url, wl, binary=self.settings.ffuf_path)
+                    hits = run_ffuf(
+                        url, wl, binary=self.settings.ffuf_path,
+                        options=FfufOptions(
+                            threads=self.settings.ffuf_threads,
+                            delay_ms=self.settings.ffuf_delay_ms,
+                        ),
+                    )
                     for h in hits:
                         if h.url not in endpoints:
                             endpoints[h.url] = Endpoint(

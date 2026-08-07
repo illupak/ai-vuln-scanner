@@ -92,6 +92,29 @@ def test_orchestrator_with_ffuf(monkeypatch, server_url, tmp_path):
     assert ffuf_sources == {server_url + "/admin", server_url + "/login"}
 
 
+def test_orchestrator_passes_load_knobs_to_ffuf(monkeypatch, server_url):
+    """Settings ffuf_delay_ms/ffuf_threads must reach run_ffuf as options."""
+    from src import orchestrator as orch_mod
+    captured: dict = {}
+
+    def fake_run_ffuf(url, wordlist, options=None, binary="ffuf"):
+        captured["options"] = options
+        return []
+
+    monkeypatch.setattr(orch_mod, "run_ffuf", fake_run_ffuf)
+
+    settings = Settings(
+        request_delay=0.0, http_verify_tls=False,
+        ffuf_delay_ms=75, ffuf_threads=3,
+    )
+    orch = CrawlOrchestrator(settings)
+    orch.run(server_url + "/", use_ffuf=True, wordlist="wl")
+
+    assert captured["options"] is not None
+    assert captured["options"].delay_ms == 75
+    assert captured["options"].threads == 3
+
+
 def test_save_results(tmp_path):
     from src.models import Endpoint, DiscoverySource
 

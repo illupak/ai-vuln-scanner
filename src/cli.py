@@ -79,6 +79,23 @@ def _build_parser() -> argparse.ArgumentParser:
              "defaults to FFUF_WORDLIST or bundled common.txt",
     )
     scan.add_argument(
+        "--ffuf-delay", type=int, default=None,
+        help="ffuf politeness delay in ms between requests (-p). Helps avoid "
+             "crashing fragile targets during bruteforce. "
+             "(default: FFUF_DELAY_MS or 0)",
+    )
+    scan.add_argument(
+        "--ffuf-threads", type=int, default=None,
+        help="ffuf concurrency/threads (-t). Lower = gentler the target. "
+             "(default: FFUF_THREADS or 10)",
+    )
+    scan.add_argument(
+        "--max-endpoints", type=int, default=None,
+        help="cap how many discovered endpoints the detection stage probes "
+             "(0 = unlimited). Bounds load against huge discovery surfaces. "
+             "(default: MAX_DETECT_ENDPOINTS or 0)",
+    )
+    scan.add_argument(
         "--scope-allow", action="append", default=[],
         help="additional allowed host (repeatable); subdomains of it match",
     )
@@ -169,6 +186,14 @@ def _build_parser() -> argparse.ArgumentParser:
              "SecLists discovery set (dirs + files + api)",
     )
     crawl.add_argument(
+        "--ffuf-delay", type=int, default=None,
+        help="ffuf politeness delay in ms between requests (-p)",
+    )
+    crawl.add_argument(
+        "--ffuf-threads", type=int, default=None,
+        help="ffuf concurrency/threads (-t)",
+    )
+    crawl.add_argument(
         "--scope-allow", action="append", default=[],
         help="additional allowed host (repeatable); subdomains of it match",
     )
@@ -216,6 +241,13 @@ def _run_scan(args: argparse.Namespace) -> int:
         settings.audit_log = args.audit_log
     if getattr(args, "json_logs", False):
         settings.log_json = True
+    # Load-control knobs (crash-prevention / politeness).
+    if getattr(args, "ffuf_delay", None) is not None:
+        settings.ffuf_delay_ms = args.ffuf_delay
+    if getattr(args, "ffuf_threads", None) is not None:
+        settings.ffuf_threads = args.ffuf_threads
+    if getattr(args, "max_endpoints", None) is not None:
+        settings.max_detect_endpoints = args.max_endpoints
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
 
@@ -349,6 +381,10 @@ def _run_report(args: argparse.Namespace) -> int:
 
 def _run_crawl(args: argparse.Namespace) -> int:
     settings = load_settings()
+    if getattr(args, "ffuf_delay", None) is not None:
+        settings.ffuf_delay_ms = args.ffuf_delay
+    if getattr(args, "ffuf_threads", None) is not None:
+        settings.ffuf_threads = args.ffuf_threads
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
     if _wants_confirm(args) and not confirm_authorization(target):

@@ -150,7 +150,8 @@ def run_ffuf(
         "-o", str(out_path),
     ]
     if options.delay_ms > 0:
-        cmd += ["-p", str(options.delay_ms)]
+        # ffuf -p is a float in SECONDS; our knob is in milliseconds.
+        cmd += ["-p", f"{options.delay_ms / 1000.0:g}"]
     if options.extra_args:
         cmd += list(options.extra_args)
 

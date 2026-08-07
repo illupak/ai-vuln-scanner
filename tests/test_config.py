@@ -10,6 +10,22 @@ def test_defaults_without_env():
     assert s.crawl_max_depth == 3
     assert s.request_delay == 0.5
     assert s.ffuf_wordlist == "wordlists/common.txt"
+    assert s.ffuf_delay_ms == 0
+    assert s.ffuf_threads == 10
+    assert s.max_detect_endpoints == 0
+
+
+def test_reads_load_control_env():
+    s = load_settings(
+        {
+            "FFUF_DELAY_MS": "50",
+            "FFUF_THREADS": "4",
+            "MAX_DETECT_ENDPOINTS": "2000",
+        }
+    )
+    assert s.ffuf_delay_ms == 50
+    assert s.ffuf_threads == 4
+    assert s.max_detect_endpoints == 2000
 
 
 def test_reads_provider_and_keys():

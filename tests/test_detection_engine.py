@@ -91,6 +91,29 @@ def test_run_detection_category_filter(echo_server):
     assert all(f.category == "xss" for f in findings)
 
 
+def test_run_detection_max_endpoints_budget(echo_server):
+    """max_detect_endpoints caps how many endpoints get probed."""
+    base = echo_server
+    settings = Settings(request_delay=0.0, max_detect_endpoints=1)
+    endpoints = [
+        ep(f"{base}/reflect?q=hi"),   # XSS would fire here
+        ep(f"{base}/err?id=1"),       # SQLi would fire here
+    ]
+    findings = run_detection(endpoints, settings=settings)
+    # Only the FIRST endpoint is probed; /err must never be reached.
+    assert all(f.url == f"{base}/reflect?q=hi" for f in findings)
+
+
+def test_run_detection_budget_zero_is_unlimited(echo_server):
+    """max_detect_endpoints=0 (default) probes everything."""
+    base = echo_server
+    settings = Settings(request_delay=0.0)
+    endpoints = [ep(f"{base}/reflect?q=hi"), ep(f"{base}/err?id=1")]
+    findings = run_detection(endpoints, settings=settings)
+    urls = {f.url for f in findings}
+    assert {f"{base}/reflect?q=hi", f"{base}/err?id=1"} <= urls
+
+
 def test_dedupe_keeps_highest_confidence(echo_server):
     base = echo_server
     settings = Settings(request_delay=0.0)

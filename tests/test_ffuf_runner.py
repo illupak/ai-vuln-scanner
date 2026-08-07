@@ -171,3 +171,21 @@ def test_extra_args_passed_through(monkeypatch, tmp_path):
     assert "-H" in seen["cmd"] and "Cookie: sess=1" in seen["cmd"]
     assert "-u" in seen["cmd"]
     assert "FUZZ" in seen["cmd"][seen["cmd"].index("-u") + 1]
+
+
+def test_delay_ms_converted_to_seconds(monkeypatch, tmp_path):
+    "'-p' is ffuf seconds (float); the knob is ms -> must convert."
+    seen: dict = {}
+
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        seen["cmd"] = cmd
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            json.dump({"results": []}, f)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    run_ffuf("http://target.test/", wl, options=FfufOptions(delay_ms=75))
+    assert "-p" in seen["cmd"]
+    assert seen["cmd"][seen["cmd"].index("-p") + 1] == "0.075"

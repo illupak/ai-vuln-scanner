@@ -8,6 +8,7 @@ shape that downstream consumers (AI analyzer, report writers) expect.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict
 from pathlib import Path
 
@@ -17,6 +18,8 @@ from src.detectors.registry import build_detectors
 from src.models import Endpoint
 from src.orchestrator import ENDPOINTS_SCHEMA_VERSION, load_endpoints
 from src.vuln_models import Finding
+
+log = logging.getLogger(__name__)
 
 
 def run_detection(
@@ -28,7 +31,20 @@ def run_detection(
     settings = settings or load_settings()
     detectors: dict[str, Detector] = build_detectors(settings, categories=categories)
     findings: list[Finding] = []
-    for ep in endpoints:
+
+    # Load-control budget: probing every discovered endpoint can crash fragile
+    # targets (e.g. a small Node app hit with UNION probes on 10k URLs).
+    # 0 = unlimited (default); otherwise only the first N endpoints are scanned.
+    cap = settings.max_detect_endpoints
+    scanned = endpoints if cap <= 0 else endpoints[:cap]
+    if cap > 0 and len(endpoints) > cap:
+        log.warning(
+            "max_detect_endpoints=%d: scanning %d of %d discovered endpoints "
+            "(raise MAX_DETECT_ENDPOINTS or --max-endpoints to scan more)",
+            cap, len(scanned), len(endpoints),
+        )
+
+    for ep in scanned:
         for det in detectors.values():
             try:
                 found = det.scan(ep)

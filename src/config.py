@@ -60,6 +60,15 @@ class Settings:
 
     # ffuf
     ffuf_wordlist: str = "wordlists/common.txt"
+    # ffuf politeness / load knobs. The discovery lists are huge (10k-30k
+    # entries); without a delay + bounded threads they can overload and crash
+    # the target server. Raise FFUF_DELAY_MS for very fragile targets.
+    ffuf_delay_ms: int = 0          # per-request sleep for ffuf (-p)
+    ffuf_threads: int = 10          # ffuf concurrency (-t)
+    # Cap on how many discovered endpoints the detection stage will actually
+    # probe. 0 = unlimited. Use MAX_DETECT_ENDPOINTS / --max-endpoints to bound
+    # load against targets that cannot sustain scanning a huge surface.
+    max_detect_endpoints: int = 0
     # Discovery set: multiple wordlists run in sequence during ffuf discovery.
     # Defaults to bundled SecLists lists (directories + files + API endpoints).
     ffuf_wordlists: list[str] = field(default_factory=lambda: [
@@ -132,6 +141,9 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         log_json=b("LOG_JSON", False),
         ffuf_wordlist=_get(e, "FFUF_WORDLIST", "wordlists/common.txt"),
         ffuf_path=_get(e, "FFUF_PATH", "ffuf"),
+        ffuf_delay_ms=int(_get(e, "FFUF_DELAY_MS", "0")),
+        ffuf_threads=int(_get(e, "FFUF_THREADS", "10")),
+        max_detect_endpoints=int(_get(e, "MAX_DETECT_ENDPOINTS", "0")),
     )
     # FFUF_WORDLISTS (comma-separated) overrides the bundled discovery set.
     raw_wls = e.get("FFUF_WORDLISTS")
