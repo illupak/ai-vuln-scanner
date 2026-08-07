@@ -63,6 +63,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="also run ffuf content discovery during crawl",
     )
     scan.add_argument(
+        "--ask", action="store_true",
+        help="prompt to confirm authorization before scanning "
+             "(default: auto-confirmed / yes)",
+    )
+    scan.add_argument(
         "--manual-endpoints", nargs="*", default=None, metavar="URL",
         help="explicit endpoints/API routes to scan instead of crawling "
              "(repeatable, e.g. /rest/products/search?q= OR full URL). "
@@ -153,9 +158,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="also run ffuf content discovery",
     )
     crawl.add_argument(
+        "--ask", action="store_true",
+        help="prompt to confirm authorization before crawling "
+             "(default: auto-confirmed / yes)",
+    )
+    crawl.add_argument(
         "--wordlist", default=None,
-        help="ffuf wordlist path or bundled name (common.txt, api.txt); "
-             "defaults to FFUF_WORDLIST or bundled common.txt",
+        help="ffuf wordlist path or bundled name (common.txt, api.txt, "
+             "seclists/raft-medium-directories.txt); defaults to the "
+             "SecLists discovery set (dirs + files + api)",
     )
     crawl.add_argument(
         "--scope-allow", action="append", default=[],
@@ -190,6 +201,11 @@ def _scope_from_args(target, args) -> "Scope | None":
     return Scope(target, allowed_hosts=allow, deny_patterns=deny, allowed_paths=paths)
 
 
+def _wants_confirm(args: argparse.Namespace) -> bool:
+    """Authorization gate is opt-in via ``--ask``; default is auto-confirm."""
+    return bool(getattr(args, "ask", False))
+
+
 def _run_scan(args: argparse.Namespace) -> int:
     settings = load_settings()
     if getattr(args, "log_level", None):
@@ -203,7 +219,7 @@ def _run_scan(args: argparse.Namespace) -> int:
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
 
-    if not confirm_authorization(target):
+    if _wants_confirm(args) and not confirm_authorization(target):
         print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)
         return 1
 
@@ -335,7 +351,7 @@ def _run_crawl(args: argparse.Namespace) -> int:
     settings = load_settings()
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
-    if not confirm_authorization(target):
+    if _wants_confirm(args) and not confirm_authorization(target):
         print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)
         return 1
     endpoints, path = run_crawl_stage(

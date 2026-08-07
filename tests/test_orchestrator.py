@@ -110,3 +110,40 @@ def test_save_results(tmp_path):
     assert len(data["endpoints"]) == 2
     assert data["endpoints"][0]["url"] == "http://x/"
     assert data["endpoints"][1]["source"] == "ffuf"
+
+
+def test_orchestrator_default_discovery_runs_multiple_wordlists(monkeypatch, server_url):
+    """Without an explicit wordlist, ffuf runs each bundled SecLists list in
+    the discovery set, and hits from each are merged into the endpoints."""
+    from src.config import Settings
+    from src.orchestrator import CrawlOrchestrator
+    from src import orchestrator as orch_mod
+    from src.ffuf_runner import FfufHit
+
+    settings = Settings(request_delay=0.0, http_verify_tls=False)
+    orch = CrawlOrchestrator(settings)
+
+    calls: list[str] = []
+
+    def fake_run_ffuf(url, wordlist, options=None, binary="ffuf"):
+        calls.append(str(wordlist))
+        root = url.rstrip("/")
+        # Emit one hit whose fuzz_value identifies the wordlist.
+        name = str(wordlist).rsplit("/", 1)[-1].split(".")[0]
+        return [FfufHit(
+            url=f"{root}/{name}", fuzz_value=name, status=200,
+            length=10, words=1, lines=1, content_type="text/html",
+        )]
+
+    monkeypatch.setattr(orch_mod, "run_ffuf", fake_run_ffuf)
+
+    resolved = orch._resolve_discovery_wordlists(None)
+    endpoints = orch.run(server_url + "/", use_ffuf=True)
+
+    # The full discovery set (3 bundled SecLists lists) is attempted.
+    assert len(calls) == 3
+    assert all(Path(c).name.startswith(("raft-medium", "common-api")) for c in calls)
+    # And the endpoints from all three distinct lists were merged in.
+    merged_names = {e.url.rsplit("/", 1)[-1] for e in endpoints}
+    assert {"raft-medium-directories", "raft-medium-files",
+            "common-api-endpoints-mazen160"} <= merged_names

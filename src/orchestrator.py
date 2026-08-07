@@ -62,27 +62,55 @@ class CrawlOrchestrator:
             )
             endpoints[p.url] = ep
             
-        # 2. Optional ffuf (wordlist resolved automatically from bundled lists).
+        # 2. Optional ffuf discovery across one or more wordlists.
+        #    - explicit --wordlist  -> single list (backwards compatible)
+        #    - otherwise            -> the SecLists discovery set from settings
         if use_ffuf:
-            try:
-                resolved = resolve_wordlist(
-                    wordlist, default=self.settings.ffuf_wordlist
-                )
-                log.info("starting ffuf: %s with %s", url, resolved)
-                hits = run_ffuf(url, resolved, binary=self.settings.ffuf_path)
-                for h in hits:
-                    if h.url not in endpoints:
-                        endpoints[h.url] = Endpoint(
-                            url=h.url,
-                            method="GET",
-                            source=DiscoverySource.FFUF,
-                            status_code=h.status,
-                            content_type=h.content_type
-                        )
-            except Exception as e:
-                log.error("ffuf failed: %s", e)
-                
+            wordlists = self._resolve_discovery_wordlists(wordlist)
+            for wl in wordlists:
+                try:
+                    log.info("starting ffuf: %s with %s", url, wl)
+                    hits = run_ffuf(url, wl, binary=self.settings.ffuf_path)
+                    for h in hits:
+                        if h.url not in endpoints:
+                            endpoints[h.url] = Endpoint(
+                                url=h.url,
+                                method="GET",
+                                source=DiscoverySource.FFUF,
+                                status_code=h.status,
+                                content_type=h.content_type,
+                            )
+                except Exception as e:
+                    log.error("ffuf failed (%s): %s", wl, e)
+                    continue
+                    
         return list(endpoints.values())
+
+    def _resolve_discovery_wordlists(
+        self, wordlist: str | None
+    ) -> list[Path]:
+        """Resolve ffuf wordlists to concrete paths.
+
+        Single explicit wordlist wins; otherwise the discovery set from
+        Settings.ffuf_wordlists (bundled SecLists dirs + files + api).
+        """
+        names = (
+            [wordlist]
+            if wordlist
+            else list(self.settings.ffuf_wordlists)
+        )
+        resolved: list[Path] = []
+        seen: set[Path] = set()
+        for name in names:
+            try:
+                p = resolve_wordlist(name)
+            except Exception:
+                # Fall back to the configured single wordlist, then bundled.
+                p = resolve_wordlist(None, default=self.settings.ffuf_wordlist)
+            if p not in seen:
+                seen.add(p)
+                resolved.append(p)
+        return resolved
 
     def save_results(self, endpoints: list[Endpoint], out_path: str | Path):
         """Save endpoints to JSON wrapped with a schema_version header."""

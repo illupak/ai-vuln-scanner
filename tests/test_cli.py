@@ -138,7 +138,21 @@ def test_help_mentions_scan_subcommand(capsys):
 
 def test_scan_aborts_without_authorization(monkeypatch):
     monkeypatch.setattr(cli, "confirm_authorization", lambda _url: False)
-    assert cli.main(["scan", "http://example.com"]) == 1
+    assert cli.main(["scan", "http://example.com", "--ask"]) == 1
+
+
+def test_scan_default_auto_confirms(monkeypatch, fake_http, tmp_path):
+    # Without --ask the gate is skipped: confirm_authorization must never
+    # be called and the scan proceeds (yes by default).
+    def _explode(_url):
+        raise AssertionError("authorization gate must be skipped by default")
+    monkeypatch.setattr(cli, "confirm_authorization", _explode)
+    rc = cli.main([
+        "scan", "http://target.test/",
+        "--output-dir", str(tmp_path), "--no-ai",
+    ])
+    assert rc == 0
+    assert (tmp_path / "findings.json").exists()
 
 
 def test_scan_rejects_invalid_url(authorized, capsys):
@@ -217,6 +231,7 @@ def test_scan_crawl_stage_aborts_without_authorization(monkeypatch, tmp_path):
         "scan", "http://target.test/",
         "--stage", "crawl",
         "--output-dir", str(tmp_path),
+        "--ask",
     ]) == 1
 
 
@@ -365,7 +380,17 @@ def test_report_subcommand_no_pdf(tmp_path):
 
 def test_crawl_subcommand_aborts_without_authorization(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "confirm_authorization", lambda _url: False)
-    assert cli.main(["crawl", "http://target.test/", "--output-dir", str(tmp_path)]) == 1
+    assert cli.main(["crawl", "http://target.test/", "--output-dir", str(tmp_path), "--ask"]) == 1
+
+
+def test_crawl_subcommand_default_auto_confirms(monkeypatch, fake_http, tmp_path):
+    # Without --ask the gate is skipped: crawl proceeds by default.
+    def _explode(_url):
+        raise AssertionError("authorization gate must be skipped by default")
+    monkeypatch.setattr(cli, "confirm_authorization", _explode)
+    rc = cli.main(["crawl", "http://target.test/", "--output-dir", str(tmp_path)])
+    assert rc == 0
+    assert (tmp_path / "endpoints.json").exists()
 
 
 # ---------------------------------------------------------------------------

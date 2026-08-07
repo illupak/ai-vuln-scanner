@@ -107,7 +107,7 @@ def resolve_wordlist(
             return []
         p = Path(ref)
         out = [p]
-        if len(p.parts) == 1 and not p.is_absolute():  # bare name -> bundled
+        if not p.is_absolute():  # relative -> also try inside bundled wordlists/
             out.append(bundled_dir / p)
         return out
 

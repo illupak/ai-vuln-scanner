@@ -60,6 +60,13 @@ class Settings:
 
     # ffuf
     ffuf_wordlist: str = "wordlists/common.txt"
+    # Discovery set: multiple wordlists run in sequence during ffuf discovery.
+    # Defaults to bundled SecLists lists (directories + files + API endpoints).
+    ffuf_wordlists: list[str] = field(default_factory=lambda: [
+        "seclists/raft-medium-directories.txt",
+        "seclists/raft-medium-files.txt",
+        "seclists/common-api-endpoints-mazen160.txt",
+    ])
     ffuf_path: str = "ffuf"
 
     _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
@@ -126,4 +133,10 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         ffuf_wordlist=_get(e, "FFUF_WORDLIST", "wordlists/common.txt"),
         ffuf_path=_get(e, "FFUF_PATH", "ffuf"),
     )
+    # FFUF_WORDLISTS (comma-separated) overrides the bundled discovery set.
+    raw_wls = e.get("FFUF_WORDLISTS")
+    if raw_wls is not None and raw_wls.strip():
+        settings.ffuf_wordlists = [
+            n.strip() for n in raw_wls.split(",") if n.strip()
+        ]
     return settings
