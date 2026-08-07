@@ -197,6 +197,35 @@ def test_run_crawl_stage_creates_output_dir(tmp_path, tmp_settings, fake_http):
     assert path.exists()
 
 
+def test_run_crawl_stage_with_manual_endpoints_skips_crawl(tmp_path, tmp_settings, fake_http):
+    # Manual endpoints replace the crawl entirely (SPA/API-surface mode).
+    endpoints, path = run_crawl_stage(
+        "http://target.test/",
+        tmp_settings,
+        tmp_path,
+        manual_endpoints=["/rest/products/search?q=", "http://target.test/rest/user/whoami"],
+    )
+    assert len(endpoints) == 2
+    assert all(e.source == "manual" for e in endpoints)
+    assert endpoints[0].params == ["q"]
+    assert endpoints[1].params == []
+    payload = json.loads(path.read_text())
+    assert payload["endpoint_count"] == 2
+
+
+def test_run_crawl_stage_manual_endpoints_write_source_field(tmp_path, tmp_settings, fake_http):
+    _, path = run_crawl_stage(
+        "http://target.test/",
+        tmp_settings,
+        tmp_path,
+        manual_endpoints=["/api/items?id=1"],
+    )
+    payload = json.loads(path.read_text())
+    ep = payload["endpoints"][0]
+    assert ep["source"] == "manual"
+    assert ep["params"] == ["id"]
+
+
 # ---------------------------------------------------------------------------
 # Detect stage
 # ---------------------------------------------------------------------------

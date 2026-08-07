@@ -1,16 +1,25 @@
-r"""Error-based SQL injection detector.
+r"""SQL injection detector (error-based + UNION-based).
 
-Strategy (safe, non-destructive, no time-based or boolean tricks):
+Error-based strategy (safe, non-destructive, no time/boolean tricks):
   1. For every candidate parameter, send a normal request (baseline).
   2. Inject a single quote (`'`) into that parameter and a few engine-
-     specific syntax-breakers (e.g. `\` for MySQL, `'` for Postgres/SQLite,
+     specific syntax-breakers (e.g. `\\` for MySQL, `'` for Postgres/SQLite,
      `1/0` for divide-by-zero). Compare error response to baseline.
   3. If the response now contains a known DB error signature AND the
      baseline did not, the parameter is flagged.
 
-This avoids destructive writes (`'; DROP TABLE`) and avoids relying on
-response timing. It also avoids crafting true Tautology queries that
-change data on successful auth — error-based is read-only.
+UNION-based strategy (catches apps that sanitise/hide DB errors):
+  1. Send a baseline request for the parameter.
+  2. Inject ``<breaker>) UNION SELECT <TOKEN>,<TOKEN>,...,<TOKEN>--``
+     with an increasing column count and a single distinctive integer
+     token in EVERY projected column. When the column count is correct,
+     the injected token is returned verbatim in the (JSON/HTML) response.
+  3. If the token appears in the response body but not in the baseline,
+     the parameter is UNION-injectable — regardless of whether the app
+     ever leaks a raw DB error string. This is read-only and non-destructive.
+
+Both strategies avoid destructive writes (`'; DROP TABLE`) and avoid
+relying on response timing.
 """
 from __future__ import annotations
 
@@ -18,17 +27,25 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from src.detectors.base import Detector, SQLI, build_session
 from src.detectors.registry import register
+from src.http_client import Response
 from src.models import Endpoint
 from src.vuln_models import Finding
 
 # (probe, short label)
 PROBES: list[tuple[str, str]] = [
     ("'", "single_quote"),
-    ('\\', "backslash"),
+    ('\\\\', "backslash"),
     ("1/0", "div_by_zero"),
     ("'", "true_single_quote"),  # dup label is fine
     ("') OR ('1'='1", "tautology_balanced"),
 ]
+
+# Column-count guess range for UNION probing. Most real-world queries
+# select < 20 columns; starting at 1 and stepping up keeps requests low.
+UNION_MAX_COLUMNS = 20
+# SQL syntax breakers tried to close the surrounding query before UNION.
+# Ordered: bare quote first (most common), then parenthesised variants.
+UNION_BREAKERS: tuple[str, ...] = ("'", "')", "'))", '")')
 
 # Case-insensitive substrings that strongly indicate a SQL error from a
 # common RDBMS / driver. Kept as small set to avoid false positives.
@@ -90,6 +107,7 @@ class SqliDetector(Detector):
             if baseline_err:
                 # Baseline already contains SQL errors — skip (can't distinguish).
                 continue
+            found = False
             for probe, label in PROBES:
                 url = self._with_param(endpoint.url, param, probe)
                 resp = self.fetch(url, raise_for_status=False)
@@ -118,8 +136,66 @@ class SqliDetector(Detector):
                                  "status": resp.status_code},
                         )
                     )
+                    found = True
                     break  # one finding per parameter
+            if not found:
+                union = self._check_union(endpoint, param, baseline)
+                if union is not None:
+                    findings.append(union)
         return findings
+
+    def _check_union(self, endpoint: Endpoint, param: str,
+                     baseline: Response) -> Finding | None:
+        """Probe for UNION-based SQL injection.
+
+        Injects ``<breaker> UNION SELECT TOKEN,TOKEN,...--`` with an
+        increasing column count, using one distinctive integer token in
+        every projected column. When the column count matches the
+        original query's, the token is echoed verbatim in the response —
+        even if the app never leaks a raw DB error string.
+
+        False-positive guard: if the app reflects the payload itself
+        (raw ``UNION SELECT`` text in the response), we bail — that is
+        query echo, not UNION execution.
+        """
+        token = self._fresh_token(baseline.text)
+        for breaker in UNION_BREAKERS:
+            for n in range(1, UNION_MAX_COLUMNS + 1):
+                cols = ",".join([str(token)] * n)
+                payload = f"{breaker} UNION SELECT {cols}--"
+                url = self._with_param(endpoint.url, param, payload)
+                resp = self.fetch(url, raise_for_status=False)
+                if resp is None:
+                    continue
+                # The app reflecting the raw payload is query echo, not
+                # UNION execution — skip to stay FP-averse.
+                if "UNION SELECT" in resp.text.upper():
+                    return None
+                if str(token) in resp.text:
+                    return self._finding(
+                        endpoint,
+                        param=param,
+                        confidence=0.9,
+                        evidence=self._evidence_snippet(resp.text, str(token)),
+                        description=(
+                            f"Parameter '{param}' is UNION-injectable: "
+                            f"`{breaker} UNION SELECT` with {n} columns "
+                            f"echoed the injected token."
+                        ),
+                        raw={"probe": "UNION SELECT", "columns": n,
+                             "breaker": breaker, "token": token,
+                             "status": resp.status_code},
+                    )
+        return None
+
+    @staticmethod
+    def _fresh_token(baseline_body: str) -> int:
+        """A random integer token guaranteed absent from the baseline."""
+        import random
+        while True:
+            token = random.randint(10_000_000, 99_999_999)
+            if str(token) not in baseline_body:
+                return token
 
     # ------------------------------------------------------------------
     @staticmethod

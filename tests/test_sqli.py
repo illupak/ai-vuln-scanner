@@ -39,6 +39,25 @@ class Handler(BaseHTTPRequestHandler):
                 )
             else:
                 self._send("<html><body>row count: 1</body></html>")
+        elif parts.path == "/union":
+            # Simulates a UNION-injectable query that never leaks a DB error.
+            # A correct column count (3) echoes a distinctive integer token
+            # as JSON; wrong counts / normal queries return empty data.
+            if "UNION SELECT" in q.upper():
+                import re
+                m = re.search(r"UNION SELECT ([0-9,]+)--", q)
+                if m:
+                    cols = m.group(1).split(",")
+                    if len(cols) == 3:
+                        row = '{"id":%s,"name":%s,"price":%s}' % tuple(cols)
+                        self._send('{"status":"success","data":[' + row + "]}", status=200)
+                        return
+                self._send('{"status":"success","data":[]}', status=200)
+                return
+            self._send('{"status":"success","data":[]}', status=200)
+        elif parts.path == "/union-reflect":
+            # App reflects the raw payload (query echo) — must NOT be flagged.
+            self._send(f"<html><body>echo: {q}</body></html>", status=200)
         elif parts.path == "/baseline":
             # SQL error appears in BOTH baseline and injected responses — should be skipped
             self._send(
@@ -82,7 +101,32 @@ def test_err_endpoint_detected(url, det):
 def test_baseline_with_signature_is_skipped(url, det):
     # /baseline always contains SQLSTATE — the detector must skip it because
     # the baseline already shows the error.
-    assert det.scan(ep(url + "/baseline?id=1")) == []
+    assert det.scan(ep(url + "/baseline?id=")) == []
+
+
+def test_union_injection_detected(url, det):
+    # /union never leaks a DB error but echoes an injected token when the
+    # column count is correct — the error-based path stays silent, UNION fires.
+    findings = det.scan(ep(url + "/union?id=1"))
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.category == "sqli"
+    assert f.param == "id"
+    assert f.confidence >= 0.9
+    assert f.raw.get("probe") == "UNION SELECT"
+    assert f.raw.get("columns") == 3
+    assert f.raw.get("token")  # the distinctive integer token
+
+
+def test_union_silent_when_not_injectable(url, det):
+    # /safe returns clean output and never echoes the token -> no UNION hit.
+    assert det.scan(ep(url + "/safe?id=1")) == []
+
+
+def test_union_query_echo_is_not_flagged(url, det):
+    # If the app reflects the raw payload (contains "UNION SELECT"), that is
+    # query echo, not UNION execution — must stay FP-averse.
+    assert det.scan(ep(url + "/union-reflect?id=x")) == []
 
 
 def test_sql_error_in_signature():

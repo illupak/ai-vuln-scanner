@@ -63,6 +63,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="also run ffuf content discovery during crawl",
     )
     scan.add_argument(
+        "--manual-endpoints", nargs="*", default=None, metavar="URL",
+        help="explicit endpoints/API routes to scan instead of crawling "
+             "(repeatable, e.g. /rest/products/search?q= OR full URL). "
+             "Use for SPA/React targets where link-crawling finds nothing.",
+    )
+    scan.add_argument(
         "--wordlist", default=None,
         help="ffuf wordlist path or bundled name (common.txt, api.txt); "
              "defaults to FFUF_WORDLIST or bundled common.txt",
@@ -246,6 +252,7 @@ def _run_stage(args, settings, target, scope, offline, use_cache, cache_dir) -> 
             write_pdf=not args.no_pdf,
             run_analyzer=not args.no_ai,
             use_ffuf=args.use_ffuf,
+            manual_endpoints=args.manual_endpoints,
             wordlist=args.wordlist,
             scope=scope,
             offline=offline,
@@ -262,6 +269,7 @@ def _run_stage(args, settings, target, scope, offline, use_cache, cache_dir) -> 
         endpoints, path = run_crawl_stage(
             target, settings, args.output_dir,
             use_ffuf=args.use_ffuf, wordlist=args.wordlist,
+            manual_endpoints=args.manual_endpoints,
             scope=scope, offline=offline, use_cache=use_cache,
             cache_dir=cache_dir,
         )

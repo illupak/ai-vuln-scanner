@@ -33,7 +33,7 @@ from src.detection_engine import (
     run_detection_from_file,
 )
 from src.logging_setup import audit
-from src.models import Endpoint
+from src.models import DiscoverySource, Endpoint
 from src.orchestrator import CrawlOrchestrator, load_endpoints
 from src.scope import Scope
 from src.report_md import write_markdown_report
@@ -137,6 +137,30 @@ def _resolve_provider(settings: Settings, provider: AIProvider | None) -> AIProv
     return get_provider(settings)
 
 
+def _build_manual_endpoints(target_url: str,
+                            manual: list[str]) -> list[Endpoint]:
+    """Turn user-supplied routes into MANUAL-sourced Endpoints.
+
+    Accepts absolute URLs or path-only routes (e.g. ``/rest/products/search?q=``).
+    Parameters are inferred from the query string so the detectors probe them.
+    """
+    from urllib.parse import parse_qs, urlsplit, urlunsplit
+
+    base = urlsplit(target_url if "://" in target_url else f"http://{target_url}")
+    built: list[Endpoint] = []
+    for route in manual:
+        raw = route.strip()
+        if not raw:
+            continue
+        if "://" not in raw:
+            # inherit scheme + host from the target; keep the route's own path/query
+            raw = urlunsplit((base.scheme, base.netloc, raw, "", "")) if raw.startswith("/") \
+                else urlunsplit((base.scheme, base.netloc, "/" + raw, "", ""))
+        params = list(parse_qs(urlsplit(raw).query, keep_blank_values=True).keys())
+        built.append(Endpoint(url=raw, source=DiscoverySource.MANUAL, params=params))
+    return built
+
+
 def run_crawl_stage(
     target_url: str,
     settings: Settings,
@@ -144,12 +168,17 @@ def run_crawl_stage(
     *,
     use_ffuf: bool = False,
     wordlist: str | None = None,
+    manual_endpoints: list[str] | None = None,
     scope: Scope | None = None,
     offline: bool = False,
     use_cache: bool = True,
     cache_dir: str | Path | None = None,
 ) -> tuple[list[Endpoint], Path]:
     """Crawl + ffuf and write endpoints.json. Returns (endpoints, path).
+
+    When ``manual_endpoints`` is provided, the crawl is skipped entirely and
+    those routes are used in their place (source=manual) — the way to scan
+    SPA/React targets whose API surface is invisible to link-crawling.
 
     When ``offline`` is True no network activity happens: endpoints are
     replayed from the cache (a :class:`CacheMissError` is raised on a miss).
@@ -172,6 +201,12 @@ def run_crawl_stage(
         endpoints = [Endpoint.from_dict(item) for item in cached]
         _write_endpoints_payload(cached, path)
         audit("crawl.offline_replay", target=target_url, endpoint_count=len(endpoints))
+        return endpoints, path
+
+    if manual_endpoints:
+        endpoints = _build_manual_endpoints(target_url, manual_endpoints)
+        _write_endpoints_payload(endpoints, path)
+        audit("crawl.manual", target=target_url, endpoint_count=len(endpoints))
         return endpoints, path
 
     orch = CrawlOrchestrator(settings, scope=scope)
@@ -290,6 +325,7 @@ def run_full_scan(
     provider: AIProvider | None = None,
     use_ffuf: bool = False,
     wordlist: str | None = None,
+    manual_endpoints: list[str] | None = None,
     write_pdf: bool = True,
     run_analyzer: bool = True,
     scope: Scope | None = None,
@@ -327,6 +363,7 @@ def run_full_scan(
     # 1. Crawl (skipped in offline mode — endpoints replayed from cache).
     endpoints, endpoints_path = run_crawl_stage(
         target_url, settings, out_dir, use_ffuf=use_ffuf, wordlist=wordlist,
+        manual_endpoints=manual_endpoints,
         scope=scope, offline=offline, use_cache=use_cache, cache_dir=cache_dir,
     )
 
