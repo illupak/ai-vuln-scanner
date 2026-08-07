@@ -53,7 +53,7 @@
 5. **Caching/offline (T6):** ScanCache stores endpoints.json+findings.json under a digest key (target+use_ffuf+scope). Online scans write-through; `--offline` replays endpoints AND findings with zero network (no crawl/detect/AI). CacheMissError -> CLI rc=3 with helpful message. Cached files use the same wrapped format as save_results, so load_endpoints works on them.
 6. **Logging (T7):** LOG_LEVEL/LOG_FILE/AUDIT_LOG/LOG_JSON env; CLI overrides. Audit trail always JSON-lines regardless of log_json, append-only, survives log rotation. audit() no-ops until setup_logging (library callers don't pollute home). Worker pools: audit never raises.
 
-## Next / proposed Session 7 (post-hardening feature work)
+## Next / proposed Session 8 (detector breadth + SPA workflow)
 - Vulnerability detection breadth (CSRF, SSTI, LFI/RFI, open redirect)
 - Options/subcommands polish; colored/pretty CLI output
 - Parallel endpoint detection (thread pool) + per-host rate-limit already in place
@@ -61,7 +61,28 @@
 - Pip package / console entrypoint
 - Scan-persistence readback: `scan --from <dir>` to rebuild report from a prior run
 
+## Session 8 (Juice Shop / SPA support) — DONE
+**Problem:** User's Juice Shop scans produced 0 findings. Root causes (proven live):
+1. SPA crawler blindness — Juice Shop is React; `/rest/*` APIs aren't in the HTML.
+2. Detector strategy gap — SQLi was error-based only; Juice Shop does UNION-based
+   injection and never leaks DB errors. XSS was reflected-only; Juice Shop XSS is stored.
+**Fixes (T8.1–T8.2):**
+- `src/detectors/sqli.py`: added UNION-based detection. Probes
+  `<breaker> UNION SELECT <TOKEN>,<TOKEN>,...--` with increasing column count
+  (1..UNION_MAX_COLUMNS=20), breakers `"'"`, `"')"`, `"))`, `'")`. Token-in-every-
+  column technique; FP guard: raw `UNION SELECT` text in response = query echo -> bail.
+- `--manual-endpoints` scan flag: replaces the crawl entirely with user-supplied
+  routes (absolute URLs or `/path?param=`); Endpoint source=manual, params parsed
+  from query string. This is the standard pentest approach for SPA targets.
+**Verified live on running Juice Shop** (`http://127.0.0.1:3000/`):
+`python3 -m src.cli scan http://127.0.0.1:3000/ --manual-endpoints
+"/rest/products/search?q=" "/rest/user/whoami" ... --no-ai --no-cache`
+-> finding: `SQL Injection (error-based)` conf=0.9, `')) UNION SELECT` 9 columns
+echoed token (matches Products table schema). Old scanner could not produce this.
+**Tests:** 318/318 (was 313; +3 UNION sqli, +2 manual-endpoints pipeline).
+Commit tag: T8.5 (see git log).
+
 ## How to resume
 1. Read STATE.md + memory note in system prompt.
 2. Confirm the project folder + protocol (multisession-project-workflow: STATE.md handoff + per-task git commits).
-3. Next task can be picked from "Proposed Session 7" or user direction.
+3. Next task can be picked from "Next / proposed Session 8" or user direction.
