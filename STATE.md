@@ -1,14 +1,37 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 9 (UX + discovery) COMPLETE. S9.1–S9.4 done & committed (321/321 tests).
-### Latest commit: `134bf03` (S9.2) — bundle SecLists wordlists + multi-wordlist ffuf discovery + auto-confirm default.
+## Status: Session 10 (load control) COMPLETE. STOPPED the tool crashing the target. 326/326 tests, commit `b004c9a`.
+### Latest commit: `b004c9a` (S10) — ffuf delay/threads knobs + detection endpoint budget.
 
-## Test count (after S9)
-- Total: **321 / 321 passing** (~60s). Working tree clean.
-- S9 additions: 8 tests
-  - test_cli: --ask opt-in gate; default auto-confirm (scan + crawl subcommand, gate must be SKIPPED)
-  - test_orchestrator: default discovery runs all 3 bundled SecLists wordlists and merges hits
-  - resolve_wordlist now resolves relative paths under bundled `wordlists/` (fixed multi-part `seclists/...` names)
+## What S10 did (crash-prevention)
+Root cause: full `--use-ffuf` scan (10,590 endpoints, ~60k ffuf requests, no throttle)
+overloaded & crashed the Juice Shop server. Fixes, all env+flag controllable:
+- **ffuf politeness delay** `--ffuf-delay <ms>` / `FFUF_DELAY_MS` → ffuf `-p` (converted to SECONDS).
+- **ffuf concurrency** `--ffuf-threads N` / `FFUF_THREADS` → ffuf `-t`.
+- **detection endpoint budget** `--max-endpoints N` / `MAX_DETECT_ENDPOINTS` caps how many
+  discovered endpoints get probed (0 = unlimited, default).
+- Both exposed on `scan` and `crawl` subcommands, wired via Settings → orchestrator → run_ffuf.
+- **Key fix:** ffuf's `-p` is SECONDS; the knob is ms. Before, `--ffuf-delay 30` passed `-p 30` = 30s/request (ridiculously slow, timed out). Now `-p 0.03`.
+
+## Verified live (Juice Shop, 127.0.0.1:3000)
+- `scan http://127.0.0.1:3000 --use-ffuf --ffuf-delay 30 --ffuf-threads 2 --wordlist wordlists/seclists/common-api-endpoints-mazen160.txt --output-dir DIR --no-ai`
+  found 175 endpoints, produced report.md/pdf. Juice Shop root=200, search API=200 (data returned) AFTER the scan. No crash.
+- Faster `crawl` same flags. Server started via `NODE_ENV=production node build/app` in the Juice Shop dir.
+
+## Test count (after S10)
+- Total: **326 / 326 passing** (~60s). Working tree clean.
+- S10 additions: 5 tests
+  - test_ffuf_runner: delay_ms → seconds conversion (`-p 0.075`)
+  - test_orchestrator: ffuf_delay_ms/ffuf_threads reach run_ffuf options
+  - test_detection_engine: max_detect_endpoints caps (budget + 0=unlimited)
+  - test_config: FFUF_DELAY_MS/FFUF_THREADS/MAX_DETECT_ENDPOINTS env
+
+## How to run a gentle scan
+```
+python -m src.cli scan http://<target> --use-ffuf \
+  --ffuf-delay 30 --ffuf-threads 2 --max-endpoints 500
+```
+Tune delay/threads down for fragile targets; `--max-endpoints` bounds detection loading.
 
 ## What S9 did
 - **S9.1** Ownership prompt removed by default → auto-confirm (yes). Gadget re-enabled with `--ask`.
