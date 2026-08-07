@@ -1,6 +1,25 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 6 (hardening) COMPLETE. All S6 tasks 6.1–6.7 done & committed.
+## Status: Session 9 (UX + discovery) COMPLETE. S9.1–S9.4 done & committed (321/321 tests).
+### Latest commit: `134bf03` (S9.2) — bundle SecLists wordlists + multi-wordlist ffuf discovery + auto-confirm default.
+
+## Test count (after S9)
+- Total: **321 / 321 passing** (~60s). Working tree clean.
+- S9 additions: 8 tests
+  - test_cli: --ask opt-in gate; default auto-confirm (scan + crawl subcommand, gate must be SKIPPED)
+  - test_orchestrator: default discovery runs all 3 bundled SecLists wordlists and merges hits
+  - resolve_wordlist now resolves relative paths under bundled `wordlists/` (fixed multi-part `seclists/...` names)
+
+## What S9 did
+- **S9.1** Ownership prompt removed by default → auto-confirm (yes). Gadget re-enabled with `--ask`.
+- **S9.2** Bundled SecLists lists into `wordlists/seclists/`:
+  `raft-medium-directories.txt`, `raft-medium-files.txt`, `common-api-endpoints-mazen160.txt`.
+  Discovery now runs ALL three (dirs + files + API) via `Settings.ffuf_wordlists`
+  (override with `FFUF_WORDLISTS`, comma-separated).
+- **S9.3** Discovery results feed straight into the full scan pipeline (crawl -> detect -> report);
+  `CrawlOrchestrator.run` merges hits from every wordlist into endpoints.
+- **Verified live:** `scan http://127.0.0.1:3000 --use-ffuf` (Juice Shop) ran all 3 wordlists in
+  sequence, no prompt, discovered 10,590 endpoints, produced report.md/pdf.
 
 ---
 
