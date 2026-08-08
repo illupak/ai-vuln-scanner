@@ -1,6 +1,6 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 11 (SPA false-positive fix) COMPLETE + S11.6 hardening. 333/333 tests, HEAD `6893ec6`.
+## Status: Session 12 (-mc 200-399 + ffuf-native -fw) COMPLETE. 336/336 tests, HEAD `5574a52`.
 
 ## What S11 did (kill the "everything is a valid endpoint" false positives)
 Root cause: targets like Juice Shop are client-side-routed SPAs whose server returns
@@ -165,4 +165,40 @@ Commit tag: T8.5 (see git log).
 ## How to resume
 1. Read STATE.md + memory note in system prompt.
 2. Confirm the project folder + protocol (multisession-project-workflow: STATE.md handoff + per-task git commits).
-3. Next task can be picked from "Next / proposed Session 8" or user direction.
+3. IMPORTANT CLI fact: the wordlist flag is `--wordlist PATH`. There is NO `--ffuf-wordlist`
+   — a command using `--ffuf-wordlist` exits with "unrecognized argument".
+
+## Session 12 (user-requested `-fw` + `-mc 200-399`) — DONE
+**Request:** *"get the size and words of the target page then in ffuf command add filters
+with -fw to filter out default pages word and use -mc 200-399"* — and fix the wrong-output
+scan (`--ffuf-wordlist` was an unrecognized argument; correct flag is `--wordlist`).
+**Key discovery:** the `-fw` value MUST be ffuf's OWN word count, not `len(body.split())`.
+On Juice Shop the Python split count is 413 but ffuf reports 486 — a hand-computed value
+silently filters nothing (verified live: `-fw 413` returned all 172 shell hits).
+**Fixes (T12.1–T12.2):**
+- `src/ffuf_runner.py`:
+  - `DEFAULT_MATCH_STATUS` -> `"200-399"` (accepts 2xx + 3xx). This alone kills the noisy
+    500s (`/api` 3032B, `/profile` 1080B) from report output.
+  - new `probe_wildcard_word_count(url, ...)`: runs a throwaway ffuf over a few random
+    tokens (`-mc all`), reads the dominant `words` ffuf itself reports for the catch-all.
+    Returns None on any failure so the caller safely skips `-fw`.
+  - `run_ffuf`: when wildcard filter is on, probes the word count and appends
+    `-fw <n>` to the ffuf argv (with `-mc 200-399` already default). The existing
+    `(status, body_size)` python filter is retained as a second layer.
+- Correct scan command for Juice Shop:
+  `python3 -m src.cli scan http://127.0.0.1:3000 --use-ffuf --ffuf-delay 30 --ffuf-threads 2
+  --max-endpoints 60 --wordlist wordlists/seclists/common-api-endpoints-mazen160.txt
+  --output-dir /tmp/juice-scan`
+  NOTE: the mazen160 wordlist has NO Juice Shop-relevant root tokens (generic API list), so
+  a scan with it yields only the crawler root `/`. Use `wordlists/common.txt` (81 tokens,
+  has assets/media/metrics/robots.txt) to see the filter work with real endpoints.
+**Verified live** on Juice Shop with `common.txt` + `-mc 200-399` + `-fw 486`:
+- `/assets` 301, `/media` 301, `/metrics` 200 (1026 words), `/robots.txt` 200 (3 words)
+  all SURVIVE; the 9903-byte/486-word shell is dropped.
+- Full tool run (`common.txt`) -> 5 endpoints (`/`, `/assets`, `/media`, `/metrics`,
+  `/robots.txt`), zero shell garbage, zero 500 noise; server healthy after.
+**Tests:** 336/336 (was 333; +3: -mc/-fw argv, ffuf-native word-count probe, empty-probe).
+Commit tag: T12.2 (HEAD `5574a52`).
+
+## Next / proposed tasks (from S7 backlog, still open)
+- Options/subcommands polish; colored/pretty CLI output
