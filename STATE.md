@@ -1,6 +1,6 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 11 (SPA false-positive fix) COMPLETE. 330/330 tests, commit `S11`.
+## Status: Session 11 (SPA false-positive fix) COMPLETE. 330/330 tests, commit `327a6e1`.
 
 ## What S11 did (kill the "everything is a valid endpoint" false positives)
 Root cause: targets like Juice Shop are client-side-routed SPAs whose server returns
@@ -32,12 +32,6 @@ only, so every fuzz word was flagged as "found" (~175 bogus hits on Juice Shop).
   run_ffuf end-to-end drop), +2 config env assertions, +1 orchestrator pass-through.
 - New `tests/conftest.py` with a catch-all SPA server fixture (`spa_server_url`,
   any path → 200 + fixed shell).
-
-## COMMIT PENDING — run before ending session:
-```
-git add -A && git -c user.name=Hermes -c user.email=hermes@local commit -m "S11: suppress SPA catch-all false positives in ffuf discovery"
-```
-(worktree may not be committed yet — set the real hash in the heading after committing.)
 
 ## What S10 did (crash-prevention)
 Root cause: full `--use-ffuf` scan (10,590 endpoints, ~60k ffuf requests, no throttle)
