@@ -1,6 +1,6 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 11 (SPA false-positive fix) COMPLETE. 330/330 tests, commit `327a6e1`.
+## Status: Session 11 (SPA false-positive fix) COMPLETE + S11.6 hardening. 333/333 tests, HEAD `6893ec6`.
 
 ## What S11 did (kill the "everything is a valid endpoint" false positives)
 Root cause: targets like Juice Shop are client-side-routed SPAs whose server returns
@@ -18,6 +18,14 @@ only, so every fuzz word was flagged as "found" (~175 bogus hits on Juice Shop).
   into `FfufOptions(wildcard_filter=...)`; `FfufOptions.wildcard_filter` defaults False
   (library) so direct unit tests stay hermetic.
 - Opt-out for unusual targets where a real endpoint legitimately shares the shell size.
+- **S11.6 hardening (HEAD `6893ec6`):** probe is now a *set* of signatures.
+  `collect_wildcard_signatures(url, attempts=3)` samples several random tokens and
+  returns the `frozenset` of `(status, body_size)` shapes; `filter_wildcard_hits`
+  drops a hit matching ANY member. Catches catch-alls whose shape varies per request
+  and 500-error catch-all pages (not just the 200 shell). Filter with no signature
+  (probe failed / disabled) never suppresses anything. +3 tests; live Juice Shop scan
+  keeps only size-distinct routes (`/`, `/api` 500, `/profile` 500, `/assets` 301,
+  `/media` 301, `/metrics` 200 ≠ shell, `/robots.txt` 200).
 
 ## Verified live (Juice Shop, 127.0.0.1:3000)
 - `scan http://127.0.0.1:3000 --use-ffuf --ffuf-delay 30 --ffuf-threads 2 --max-endpoints 30
