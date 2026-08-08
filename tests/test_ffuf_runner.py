@@ -12,6 +12,7 @@ from src.ffuf_runner import (
     collect_wildcard_signatures,
     hits_to_urls,
     probe_wildcard_signature,
+    probe_wildcard_word_count,
     run_ffuf,
 )
 
@@ -208,6 +209,73 @@ def _hit(fuzz, status, length):
         "redirectlocation": "",
         "duration": 0,
     }
+
+
+def test_run_ffuf_applies_mc_default_and_fw_filter(monkeypatch, tmp_path):
+    """Wildcard-filtered runs must carry -mc 200-399 and an -fw word filter."""
+    seen: dict = {}
+
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        seen["cmds"] = seen.get("cmds", []) + [cmd]
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            # Return the probes' hits so the word-count probe sees results.
+            json.dump({"results": [{"input": {"FUZZ": "zzzz"}, "status": 200,
+                                    "length": 9903, "words": 486, "lines": 1,
+                                    "content-type": "text/html",
+                                    "redirectlocation": "", "duration": 0}]}, f)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("admin\napi\n")
+    run_ffuf(
+        "http://target.test/",
+        wl,
+        options=FfufOptions(wildcard_filter=True, match_status="200-399"),
+    )
+    # The first subprocess run is the word-count probe; the last is ffuf.
+    main_cmd = seen["cmds"][-1]
+    # -mc 200-399 present on the real command
+    assert "-mc" in main_cmd
+    assert main_cmd[main_cmd.index("-mc") + 1] == "200-399"
+    # -fw is derived from ffuf's OWN word count (486), not Python split()
+    assert "-fw" in main_cmd
+    assert main_cmd[main_cmd.index("-fw") + 1] == "486"
+
+
+def test_probe_wildcard_word_count_gets_ffuf_lexer_value(monkeypatch, tmp_path):
+    """Word count must match ffuf's lexer (486), not body.split() (413)."""
+    seen: dict = {}
+
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        seen["cmd"] = cmd
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            json.dump({"results": [{"fuzz": "x", "status": 200, "length": 9903,
+                                  "words": 486, "lines": 413, "content-type": "",
+                                  "redirectlocation": "", "duration": 0},
+                                 {"fuzz": "y", "status": 200, "length": 9903,
+                                  "words": 486, "lines": 413, "content-type": "",
+                                  "redirectlocation": "", "duration": 0}]}, f)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("src.ffuf_runner._find_binary", lambda b: str(tmp_path / "ffuf"))
+    wl = tmp_path / "wl.txt"
+    wl.write_text("x\ny\n")
+    assert probe_wildcard_word_count("http://target.test/", binary=str(wl)) == 486
+
+
+def test_probe_wildcard_word_count_empty_returns_none(monkeypatch, tmp_path):
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            json.dump({"results": []}, f)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("src.ffuf_runner._find_binary", lambda b: str(tmp_path / "ffuf"))
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    assert probe_wildcard_word_count("http://127.0.0.1:3000/", binary=str(wl)) is None
 
 
 def test_filter_wildcard_hits_drops_shell_keeps_reals():

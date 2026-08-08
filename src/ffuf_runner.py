@@ -22,7 +22,7 @@ from pathlib import Path
 
 from src.http_client import grab
 
-DEFAULT_MATCH_STATUS = "200,204,301,302,307,401,403,405,500"
+DEFAULT_MATCH_STATUS = "200-399"
 
 # Directory that ships with the package so `--use-ffuf` works without a bundle.
 BUNDLED_WORDLISTS_DIR = Path(__file__).resolve().parent.parent / "wordlists"
@@ -138,6 +138,64 @@ def collect_wildcard_signatures(
     return frozenset(sigs)
 
 
+def probe_wildcard_word_count(
+    url: str,
+    binary: str = "ffuf",
+    attempts: int = 3,
+    timeout: int = 8,
+) -> int | None:
+    """Learn the catch-all page's word count *as ffuf itself counts it*.
+
+    ffuf's ``-fw`` filter compares against ffuf's own response word counter,
+    which is NOT ``len(body.split())`` -- on Juice Shop the Python split count
+    is 413 while ffuf reports 486, so a hand-computed value silently filters
+    nothing. The only reliable source is ffuf's own output: run a cheap,
+    throwaway ffuf over a few random tokens and read the ``words`` it reports
+    for the catch-all response. Returns the most common (dominant) word count,
+    or ``None`` if ffuf is missing / produces no usable hit.
+    """
+    target = _target_with_marker(url)
+    probe_binary = _find_binary(binary)  # may raise; caller uses same binary
+    tokens = [secrets.token_hex(8) for _ in range(max(1, attempts))]
+    tmp_wl: Path | None = None
+    out_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as wf:
+            wf.write("\n".join(tokens) + "\n")
+            tmp_wl = Path(wf.name)
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
+            out_path = Path(tf.name)
+        cmd = [
+            probe_binary,
+            "-u", target,
+            "-w", str(tmp_wl),
+            "-mc", "all",
+            "-t", "1",
+            "-of", "json",
+            "-o", str(out_path),
+        ]
+        subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+        if not out_path.exists() or out_path.stat().st_size == 0:
+            return None
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
+        counts = [
+            int(r.get("words", 0)) for r in payload.get("results", []) if isinstance(r, dict)
+        ]
+        counts = [c for c in counts if c > 0]
+        if not counts:
+            return None
+        return max(counts, key=counts.count)  # dominant shell word count
+    except Exception:  # ffuf missing/timeout/parse -> caller just skips -fw
+        return None
+    finally:
+        if tmp_wl:
+            tmp_wl.unlink(missing_ok=True)
+        if out_path:
+            out_path.unlink(missing_ok=True)
+
+
 def filter_wildcard_hits(
     hits: list[FfufHit], signature: tuple[int, int] | frozenset[tuple[int, int]] | None
 ) -> list[FfufHit]:
@@ -218,6 +276,16 @@ def run_ffuf(
     wildcard_sig = (
         collect_wildcard_signatures(target) if options.wildcard_filter else frozenset()
     )
+    # Also learn the shell's word count *as ffuf counts it* so we can pass a
+    # real value to `-fw`. A Python hand-computed word count (len(body.split()))
+    # differs from ffuf's (413 vs 486 on Juice Shop) and would silently match
+    # nothing. None -> ffuf unavailable/probe failed -> just omit `-fw`; the
+    # (status, body_size) filter above still guards the post-processing.
+    word_count = (
+        probe_wildcard_word_count(target, binary=binary_path)
+        if options.wildcard_filter
+        else None
+    )
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
         out_path = Path(tf.name)
@@ -234,6 +302,11 @@ def run_ffuf(
     if options.delay_ms > 0:
         # ffuf -p is a float in SECONDS; our knob is in milliseconds.
         cmd += ["-p", f"{options.delay_ms / 1000.0:g}"]
+    if word_count is not None:
+        # Drop the catch-all/shell response by its ffuf-native word count so
+        # ffuf never reports the SPA shell as a hit (the user-requested -fw
+        # filter), paired with -mc 200-399 above so only 2xx/3xx are accepted.
+        cmd += ["-fw", str(word_count)]
     if options.extra_args:
         cmd += list(options.extra_args)
 
