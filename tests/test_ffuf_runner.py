@@ -8,7 +8,9 @@ from src.ffuf_runner import (
     FfufError,
     FfufHit,
     FfufOptions,
+    filter_wildcard_hits,
     hits_to_urls,
+    probe_wildcard_signature,
     run_ffuf,
 )
 
@@ -189,3 +191,62 @@ def test_delay_ms_converted_to_seconds(monkeypatch, tmp_path):
     run_ffuf("http://target.test/", wl, options=FfufOptions(delay_ms=75))
     assert "-p" in seen["cmd"]
     assert seen["cmd"][seen["cmd"].index("-p") + 1] == "0.075"
+
+
+# --- SPA / catch-all wildcard suppression ---
+
+def _hit(fuzz, status, length):
+    return {
+        "input": {"FUZZ": fuzz},
+        "position": 1,
+        "status": status,
+        "length": length,
+        "words": 1,
+        "lines": 1,
+        "content-type": "text/html",
+        "redirectlocation": "",
+        "duration": 0,
+    }
+
+
+def test_filter_wildcard_hits_drops_shell_keeps_reals():
+    shell = FfufHit(url="http://x/zz", fuzz_value="zz", status=200, length=9903,
+                    words=1, lines=1, content_type="text/html")
+    real = FfufHit(url="http://x/api", fuzz_value="api", status=200, length=921,
+                   words=1, lines=1, content_type="application/json")
+    out = filter_wildcard_hits([shell, real], (200, 9903))
+    assert out == [real]
+
+
+def test_filter_wildcard_hits_none_signature_passthrough():
+    hits = [FfufHit(url="http://x/a", fuzz_value="a", status=200, length=1,
+                    words=1, lines=1, content_type="text/html")]
+    assert filter_wildcard_hits(hits, None) == hits
+
+
+def test_probe_wildcard_signature_captures_spa_shell(spa_server_url):
+    sig = probe_wildcard_signature(spa_server_url + "/")
+    assert sig is not None
+    status, _ = sig
+    # any unknown path answers 200; the body length is the fixed shell.
+    assert status == 200
+    assert sig == probe_wildcard_signature(spa_server_url + "/anything_here")
+
+
+def test_run_ffuf_wildcard_filter_drops_shell_hits(monkeypatch, tmp_path, spa_server_url):
+    """With wildcard_filter on, ffuf hits matching the SPA shell signature
+    are dropped; distinct endpoints survive."""
+    sig = probe_wildcard_signature(spa_server_url + "/")
+    assert sig is not None
+    shell_len = sig[1]
+    results = [
+        _hit("api", 200, shell_len + 512),   # real endpoint, distinct size
+        _hit("zzzz", 200, shell_len),        # same as every path -> drop
+    ]
+    wl = _fake_ffuf(monkeypatch, tmp_path, results)
+    wl.write_text("api\nzzzz\n")
+    hits = run_ffuf(
+        spa_server_url + "/", wl,
+        options=FfufOptions(wildcard_filter=True),
+    )
+    assert [h.fuzz_value for h in hits] == ["api"]

@@ -1,7 +1,43 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 10 (load control) COMPLETE. STOPPED the tool crashing the target. 326/326 tests, commit `b004c9a`.
-### Latest commit: `b004c9a` (S10) — ffuf delay/threads knobs + detection endpoint budget.
+## Status: Session 11 (SPA false-positive fix) COMPLETE. 330/330 tests, commit `S11`.
+
+## What S11 did (kill the "everything is a valid endpoint" false positives)
+Root cause: targets like Juice Shop are client-side-routed SPAs whose server returns
+200 + the SAME `index.html` shell (9903 bytes) for *every* path — real or garbage
+(e.g. `http://127.0.0.1:3000/sdsdsadas` → 200/9903). Discovery matches on status code
+only, so every fuzz word was flagged as "found" (~175 bogus hits on Juice Shop).
+- **Fix: wildcard/catch-all suppression (default ON).** Before fuzzing, `run_ffuf`
+  probes the FUZZ position with a random token, records the `(status, content-length)`
+  signature of the catch-all, then drops any hit that matches it. Real endpoints with a
+  distinct size survive (e.g. `/rest/products/search` = 921 bytes).
+- Pure helpers: `probe_wildcard_signature(url)` + `filter_wildcard_hits(hits, sig)`.
+- Config: `Settings.ffuf_wildcard_filter` (default True), env `FFUF_WILDCARD_FILTER=0`
+  to disable.
+- CLI: `--no-wildcard-filter` on `scan` and `crawl` (opt-out). Orchestrator passes it
+  into `FfufOptions(wildcard_filter=...)`; `FfufOptions.wildcard_filter` defaults False
+  (library) so direct unit tests stay hermetic.
+- Opt-out for unusual targets where a real endpoint legitimately shares the shell size.
+
+## Verified live (Juice Shop, 127.0.0.1:3000)
+- `scan http://127.0.0.1:3000 --use-ffuf --ffuf-delay 30 --ffuf-threads 2 --max-endpoints 30
+  --wordlist wordlists/seclists/common-api-endpoints-mazen160.txt --output-dir /tmp/juice-wc --no-ai`
+- probe sig = (200, 9903) == SPA shell; real `/rest/products/search` = (200, 921).
+- Result: **3 endpoints** (root, `/api`=500, `/profile`) vs ~175 bogus hits before.
+  Server stayed healthy (root 200, search 200). No crash.
+
+## Test count (after S11)
+- Total: **330 / 330 passing** (~60s).
+- S11 additions: +4 ffuf_runner (shell filter, None passthrough, probe captures SPA,
+  run_ffuf end-to-end drop), +2 config env assertions, +1 orchestrator pass-through.
+- New `tests/conftest.py` with a catch-all SPA server fixture (`spa_server_url`,
+  any path → 200 + fixed shell).
+
+## COMMIT PENDING — run before ending session:
+```
+git add -A && git -c user.name=Hermes -c user.email=hermes@local commit -m "S11: suppress SPA catch-all false positives in ffuf discovery"
+```
+(worktree may not be committed yet — set the real hash in the heading after committing.)
 
 ## What S10 did (crash-prevention)
 Root cause: full `--use-ffuf` scan (10,590 endpoints, ~60k ffuf requests, no throttle)

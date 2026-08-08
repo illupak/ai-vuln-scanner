@@ -13,11 +13,14 @@ If the URL contains no "FUZZ" marker, "/FUZZ" is appended automatically.
 from __future__ import annotations
 
 import json
+import secrets
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from src.http_client import grab
 
 DEFAULT_MATCH_STATUS = "200,204,301,302,307,401,403,405,500"
 
@@ -36,6 +39,12 @@ class FfufOptions:
     match_status: str = DEFAULT_MATCH_STATUS
     timeout_seconds: int = 120
     extra_args: list[str] | None = None  # passthrough e.g. ["-H", "Cookie: x=1"]
+    # Suppress SPA/catch-all noise. When True, run_ffuf probes the fuzz
+    # position with a random string first, learns the (status, body_len)
+    # signature the server returns for *any* unknown path, then drops every
+    # ffuf hit that shares it. Fixes false positives on SPAs like Juice Shop
+    # that answer 200 + the index.html shell to every path.
+    wildcard_filter: bool = False
 
 
 @dataclass
@@ -82,6 +91,37 @@ def _target_with_marker(url: str) -> str:
     if "FUZZ" in url:
         return url
     return url.rstrip("/") + "/FUZZ"
+
+
+def probe_wildcard_signature(url: str, timeout: int = 8) -> tuple[int, int] | None:
+    """Return ``(status, body_len)`` for a random value at the fuzz position.
+
+    SPA / catch-all servers answer the *same* status + body-length to any
+    unknown path (Juice Shop returns 200 + the ~10KB index.html shell). The
+    probe reveals that 'wildcard' signature so :func:`filter_wildcard_hits`
+    can drop matching ffuf results as SPA-shell noise instead of treating
+    them as discovered endpoints.
+
+    Returns ``None`` when the probe itself fails (unreachable target, TLS or
+    DNS error, …) so discovery degrades to permissive status-only matching.
+    """
+    probe_url = _target_with_marker(url).replace("FUZZ", secrets.token_hex(8))
+    try:
+        r = grab(probe_url, raise_for_status=False, allow_redirects=False, timeout=timeout)
+        return (r.status_code, len(r.content))
+    except Exception:
+        return None
+
+
+def filter_wildcard_hits(hits: list[FfufHit], signature: tuple[int, int] | None) -> list[FfufHit]:
+    """Drop hits that share the catch-all ``(status, body_len)`` signature.
+
+    Accepts ``None`` (probe failed) and returns ``hits`` unchanged so a
+    probe failure never suppresses real endpoints.
+    """
+    if signature is None:
+        return hits
+    return [h for h in hits if (h.status, h.length) != signature]
 
 
 def resolve_wordlist(
@@ -137,6 +177,10 @@ def run_ffuf(
     if not wordlist_path.is_file():
         raise FfufError(f"wordlist not found: {wordlist_path}")
 
+    # Learn the SPA/catch-all response signature BEFORE fuzzing so ffuf's
+    # status-only matching doesn't flag every shell response as a hit.
+    wildcard_sig = probe_wildcard_signature(target) if options.wildcard_filter else None
+
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
         out_path = Path(tf.name)
 
@@ -170,6 +214,8 @@ def run_ffuf(
             )
         payload = json.loads(out_path.read_text(encoding="utf-8"))
         hits = [FfufHit.from_json(e, target) for e in payload.get("results", [])]
+        if wildcard_sig is not None:
+            hits = filter_wildcard_hits(hits, wildcard_sig)
         return hits
     except subprocess.TimeoutExpired as exc:
         raise FfufError(f"ffuf timed out after {options.timeout_seconds}s") from exc

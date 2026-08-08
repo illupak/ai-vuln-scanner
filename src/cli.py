@@ -96,6 +96,15 @@ def _build_parser() -> argparse.ArgumentParser:
              "(default: MAX_DETECT_ENDPOINTS or 0)",
     )
     scan.add_argument(
+        "--no-wildcard-filter", action="store_true",
+        help="disable SPA/catch-all suppression. By default ffuf discovery "
+             "probes the target with a random path and drops hits matching the "
+             "(status, size) signature any unknown path returns (fixes false "
+             "positives on SPAs like Juice Shop that 200 every path). Turn "
+             "this off only when the target legitimately serves distinct "
+             "content at every path.",
+    )
+    scan.add_argument(
         "--scope-allow", action="append", default=[],
         help="additional allowed host (repeatable); subdomains of it match",
     )
@@ -194,6 +203,10 @@ def _build_parser() -> argparse.ArgumentParser:
         help="ffuf concurrency/threads (-t)",
     )
     crawl.add_argument(
+        "--no-wildcard-filter", action="store_true",
+        help="disable SPA/catch-all suppression (see `scan --help`)",
+    )
+    crawl.add_argument(
         "--scope-allow", action="append", default=[],
         help="additional allowed host (repeatable); subdomains of it match",
     )
@@ -248,6 +261,8 @@ def _run_scan(args: argparse.Namespace) -> int:
         settings.ffuf_threads = args.ffuf_threads
     if getattr(args, "max_endpoints", None) is not None:
         settings.max_detect_endpoints = args.max_endpoints
+    if getattr(args, "no_wildcard_filter", False):
+        settings.ffuf_wildcard_filter = False
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
 
@@ -385,6 +400,8 @@ def _run_crawl(args: argparse.Namespace) -> int:
         settings.ffuf_delay_ms = args.ffuf_delay
     if getattr(args, "ffuf_threads", None) is not None:
         settings.ffuf_threads = args.ffuf_threads
+    if getattr(args, "no_wildcard_filter", False):
+        settings.ffuf_wildcard_filter = False
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
     if _wants_confirm(args) and not confirm_authorization(target):

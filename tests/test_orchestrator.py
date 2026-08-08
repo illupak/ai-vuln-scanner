@@ -113,6 +113,7 @@ def test_orchestrator_passes_load_knobs_to_ffuf(monkeypatch, server_url):
     assert captured["options"] is not None
     assert captured["options"].delay_ms == 75
     assert captured["options"].threads == 3
+    assert captured["options"].wildcard_filter is True  # from Settings default
 
 
 def test_save_results(tmp_path):

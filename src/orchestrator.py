@@ -75,6 +75,7 @@ class CrawlOrchestrator:
                         options=FfufOptions(
                             threads=self.settings.ffuf_threads,
                             delay_ms=self.settings.ffuf_delay_ms,
+                            wildcard_filter=self.settings.ffuf_wildcard_filter,
                         ),
                     )
                     for h in hits:

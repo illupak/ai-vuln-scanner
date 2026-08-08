@@ -69,6 +69,11 @@ class Settings:
     # probe. 0 = unlimited. Use MAX_DETECT_ENDPOINTS / --max-endpoints to bound
     # load against targets that cannot sustain scanning a huge surface.
     max_detect_endpoints: int = 0
+    # Suppress SPA/catch-all false positives: probe the fuzz position with a
+    # random string and drop ffuf hits sharing that (status, size) signature.
+    # Disable with FFUF_WILDCARD_FILTER=0 / --no-wildcard-filter when the
+    # target legitimately serves distinct pages at every path.
+    ffuf_wildcard_filter: bool = True
     # Discovery set: multiple wordlists run in sequence during ffuf discovery.
     # Defaults to bundled SecLists lists (directories + files + API endpoints).
     ffuf_wordlists: list[str] = field(default_factory=lambda: [
@@ -144,6 +149,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         ffuf_delay_ms=int(_get(e, "FFUF_DELAY_MS", "0")),
         ffuf_threads=int(_get(e, "FFUF_THREADS", "10")),
         max_detect_endpoints=int(_get(e, "MAX_DETECT_ENDPOINTS", "0")),
+        ffuf_wildcard_filter=b("FFUF_WILDCARD_FILTER", True),
     )
     # FFUF_WORDLISTS (comma-separated) overrides the bundled discovery set.
     raw_wls = e.get("FFUF_WORDLISTS")
