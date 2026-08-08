@@ -9,6 +9,7 @@ from src.ffuf_runner import (
     FfufHit,
     FfufOptions,
     filter_wildcard_hits,
+    collect_wildcard_signatures,
     hits_to_urls,
     probe_wildcard_signature,
     run_ffuf,
@@ -222,6 +223,33 @@ def test_filter_wildcard_hits_none_signature_passthrough():
     hits = [FfufHit(url="http://x/a", fuzz_value="a", status=200, length=1,
                     words=1, lines=1, content_type="text/html")]
     assert filter_wildcard_hits(hits, None) == hits
+
+
+def test_filter_wildcard_hits_set_signature_drops_any_member():
+    shell200 = FfufHit(url="http://x/zz", fuzz_value="zz", status=200, length=9903,
+                       words=1, lines=1, content_type="text/html")
+    shell500 = FfufHit(url="http://x/broken", fuzz_value="broken", status=500, length=3032,
+                       words=1, lines=1, content_type="text/html")
+    real = FfufHit(url="http://x/api", fuzz_value="api", status=200, length=921,
+                   words=1, lines=1, content_type="application/json")
+    sigset = frozenset({(200, 9903), (500, 3032)})
+    out = filter_wildcard_hits([shell200, shell500, real], sigset)
+    assert out == [real]
+
+
+def test_filter_wildcard_hits_empty_set_passthrough():
+    hits = [FfufHit(url="http://x/a", fuzz_value="a", status=200, length=9903,
+                    words=1, lines=1, content_type="text/html")]
+    # empty set (probe failed / filter off) must never suppress anything
+    assert filter_wildcard_hits(hits, frozenset()) == hits
+
+
+def test_collect_wildcard_signatures_captures_spa_shell(spa_server_url):
+    sigs = collect_wildcard_signatures(spa_server_url, attempts=3)
+    assert len(sigs) == 1  # every random path -> one stable shell shape
+    expected = probe_wildcard_signature(spa_server_url + "/anything_here")
+    assert expected is not None
+    assert sigs == {expected}
 
 
 def test_probe_wildcard_signature_captures_spa_shell(spa_server_url):

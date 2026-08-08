@@ -113,15 +113,48 @@ def probe_wildcard_signature(url: str, timeout: int = 8) -> tuple[int, int] | No
         return None
 
 
-def filter_wildcard_hits(hits: list[FfufHit], signature: tuple[int, int] | None) -> list[FfufHit]:
-    """Drop hits that share the catch-all ``(status, body_len)`` signature.
+def collect_wildcard_signatures(
+    url: str, attempts: int = 3, timeout: int = 8
+) -> frozenset[tuple[int, int]]:
+    """Probe the fuzz position a few times and return the set of response
+    ``(status, body_size)`` signatures seen.
 
-    Accepts ``None`` (probe failed) and returns ``hits`` unchanged so a
-    probe failure never suppresses real endpoints.
+    A single probe can miss a catch-all that varies per request (randomised
+    tokens, alternating error pages) or that returns a different status at
+    the root position than at deeper paths. Sampling several random tokens
+    makes the size/content-length check robust: any observed catch-all shape
+    ends up in the set, so :func:`filter_wildcard_hits` drops all of them.
+
+    Returns an empty set if every probe fails, which degrades discovery to
+    permissive status-only matching (never a false-negative).
+    """
+    sigs: set[tuple[int, int]] = set()
+    for _ in range(max(1, attempts)):
+        sig = probe_wildcard_signature(url, timeout=timeout)
+        if sig is not None:
+            sigs.add(sig)
+        if len(sigs) >= 3:  # enough distinct shapes to trust the catch-all
+            break
+    return frozenset(sigs)
+
+
+def filter_wildcard_hits(
+    hits: list[FfufHit], signature: tuple[int, int] | frozenset[tuple[int, int]] | None
+) -> list[FfufHit]:
+    """Drop hits whose ``(status, body_size)`` matches a catch-all signature.
+
+    ``signature`` may be a single ``(status, length)`` tuple or a set of them
+    (from :func:`collect_wildcard_signatures`). A hit is dropped when its
+    response shape equals *any* probed signature. ``None`` (probe failed)
+    returns ``hits`` unchanged so a probe failure never suppresses real
+    endpoints.
     """
     if signature is None:
         return hits
-    return [h for h in hits if (h.status, h.length) != signature]
+    shapes = {signature} if isinstance(signature, tuple) else set(signature)
+    if not shapes:
+        return hits
+    return [h for h in hits if (h.status, h.length) not in shapes]
 
 
 def resolve_wordlist(
@@ -177,9 +210,14 @@ def run_ffuf(
     if not wordlist_path.is_file():
         raise FfufError(f"wordlist not found: {wordlist_path}")
 
-    # Learn the SPA/catch-all response signature BEFORE fuzzing so ffuf's
+    # Learn the SPA/catch-all response signature(s) BEFORE fuzzing so ffuf's
     # status-only matching doesn't flag every shell response as a hit.
-    wildcard_sig = probe_wildcard_signature(target) if options.wildcard_filter else None
+    # Sample a few random tokens and keep the *set* of (status, body_size)
+    # shapes so both the 200-shell and any varying/alternating catch-all are
+    # filtered together. Empty set -> probe failed -> permissive matching.
+    wildcard_sig = (
+        collect_wildcard_signatures(target) if options.wildcard_filter else frozenset()
+    )
 
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
         out_path = Path(tf.name)
@@ -214,7 +252,7 @@ def run_ffuf(
             )
         payload = json.loads(out_path.read_text(encoding="utf-8"))
         hits = [FfufHit.from_json(e, target) for e in payload.get("results", [])]
-        if wildcard_sig is not None:
+        if wildcard_sig:  # empty set (probe failed / filter off) -> keep all
             hits = filter_wildcard_hits(hits, wildcard_sig)
         return hits
     except subprocess.TimeoutExpired as exc:
