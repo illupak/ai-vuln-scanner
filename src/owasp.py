@@ -69,6 +69,7 @@ CATEGORY_TO_OWASP: dict[str, str] = {
     "idor": "A01",
     "ssrf": "A10",
     "misconfig": "A05",
+    "sensitive": "A05",
     "crypto": "A02",
     "auth": "A07",
     "outdated": "A06",

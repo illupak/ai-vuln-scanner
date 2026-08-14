@@ -16,10 +16,11 @@ SQLI = "sqli"
 IDOR = "idor"
 SSRF = "ssrf"
 MISCONFIG = "misconfig"
+SENSITIVE = "sensitive"
 CRYPTO = "crypto"
 AUTH = "auth"
 OUTDATED = "outdated"
-ALL_CATEGORIES = (XSS, SQLI, IDOR, SSRF, MISCONFIG, CRYPTO, AUTH, OUTDATED)
+ALL_CATEGORIES = (XSS, SQLI, IDOR, SSRF, MISCONFIG, SENSITIVE, CRYPTO, AUTH, OUTDATED)
 
 
 class Detector(ABC):

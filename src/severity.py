@@ -24,6 +24,7 @@ CATEGORY_BASE: dict[str, float] = {
     "crypto": 6.0,  # cleartext transport / missing Secure — data exposure
     "auth": 5.5,    # weak session cookie flags — session hijacking
     "misconfig": 4.5,  # missing security headers — defense weakening
+    "sensitive": 5.0,  # exposed admin/sensitive paths — access disclosure
     "outdated": 4.0,   # version disclosure — CVE targeting
 }
 

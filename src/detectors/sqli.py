@@ -23,7 +23,7 @@ relying on response timing.
 """
 from __future__ import annotations
 
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlunparse
 
 from src.detectors.base import Detector, SQLI, build_session
 from src.detectors.registry import register
@@ -96,7 +96,13 @@ class SqliDetector(Detector):
 
     def scan(self, endpoint: Endpoint) -> list[Finding]:
         findings: list[Finding] = []
-        for param in endpoint.params or self._query_params(endpoint.url):
+        params = endpoint.params or self._query_params(endpoint.url)
+        
+        # If no params found, but looks like an API, try common parameters
+        if not params and ("/api/" in endpoint.url.lower() or "/rest/" in endpoint.url.lower()):
+            params = ["id", "q", "query", "email", "search"]
+
+        for param in params:
             # Fetch baseline with raise_for_status=False so we can detect
             # cases where the BASELINE returns a 200 with no error AND the
             # injected response is 500 with a SQL error signature.
@@ -168,8 +174,13 @@ class SqliDetector(Detector):
                 if resp is None:
                     continue
                 # The app reflecting the raw payload is query echo, not
-                # UNION execution — skip to stay FP-averse.
-                if "UNION SELECT" in resp.text.upper():
+                # UNION execution — skip to stay FP-averse. Check the
+                # URL-decoded body too: router/error pages (e.g. Juice
+                # Shop's "Unexpected path" catch-all) reflect the query
+                # string percent-encoded, which would otherwise dodge
+                # the guard.
+                decoded = unquote(resp.text)
+                if "UNION SELECT" in decoded.upper():
                     return None
                 if str(token) in resp.text:
                     return self._finding(

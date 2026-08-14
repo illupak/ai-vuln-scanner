@@ -173,13 +173,14 @@ def test_start_page_reports_out_of_scope_links(server_url):
 def test_js_bundle_api_paths_discovered(server_url):
     res = _crawler(server_url, max_depth=1).crawl(server_url + "/")
     home = next(p for p in res.pages if p.url == server_url + "/")
-    # Paths extracted from /app.js (deduped, template literal rejected).
+    # Paths extracted from /app.js (deduped).
     assert server_url + "/api/Products" in home.links
     assert server_url + "/api/Cards" in home.links
     assert server_url + "/rest/products/search?q=" in home.links
-    # Template literal `/rest/user/${id}` must NOT be extracted.
+    # Template literal `/rest/user/${id}` is extracted with the `$`
+    # placeholder stripped — no literal `${` ever survives into links.
+    assert server_url + "/rest/user" in home.links
     assert not any("${" in u for u in home.links)
-    assert server_url + "/rest/user" not in home.links
 
 
 def test_js_bundle_extraction_can_be_disabled(server_url):
@@ -196,9 +197,16 @@ def test_extract_api_paths_unit():
     js = (
         'const A = "/api/Users";'
         'const B = \'/rest/user/security-question?email=\';'
-        "const C = `/rest/user/${id}`;"  # template literal: rejected
+        "const C = `/rest/user/${id}`;"  # template literal: placeholder dropped
         'const D = "/rest/admin";'
         'const E = "/other/path";'  # not api/rest: rejected
+        "const F = `/rest/products/search?q=${e}`;"  # template literal w/ query
     )
     got = Crawler._extract_api_paths(js)
-    assert got == ["/api/Users", "/rest/user/security-question?email=", "/rest/admin"]
+    assert got == [
+        "/api/Users",
+        "/rest/user/security-question?email=",
+        "/rest/user",  # from `/rest/user/${id}` — `$` placeholder stripped
+        "/rest/admin",
+        "/rest/products/search?q=",  # from `/rest/products/search?q=${e}`
+    ]

@@ -68,7 +68,13 @@ class XssDetector(Detector):
     def _candidate_params(self, endpoint: Endpoint) -> list[str]:
         """Parameters whose value is reflected at all (probe with a token)."""
         out: list[str] = []
-        for param in endpoint.params or self._query_params(endpoint.url):
+        params = endpoint.params or self._query_params(endpoint.url)
+        
+        # If no params found, but looks like an API, try common parameters
+        if not params and ("/api/" in endpoint.url.lower() or "/rest/" in endpoint.url.lower()):
+            params = ["id", "q", "query", "email", "search"]
+
+        for param in params:
             token = self._token()
             url = self._with_param(endpoint.url, param, token)
             resp = self.fetch(url)

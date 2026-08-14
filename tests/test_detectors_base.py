@@ -101,5 +101,5 @@ class TestDetectorBase:
     def test_categories_complete(self):
         assert set(ALL_CATEGORIES) == {
             "xss", "sqli", "idor", "ssrf",
-            "misconfig", "crypto", "auth", "outdated",
+            "misconfig", "sensitive", "crypto", "auth", "outdated",
         }

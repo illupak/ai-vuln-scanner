@@ -17,6 +17,7 @@ from src.detectors import misconfig  # noqa: E402,F401
 from src.detectors import crypto  # noqa: E402,F401
 from src.detectors import auth  # noqa: E402,F401
 from src.detectors import outdated  # noqa: E402,F401
+from src.detectors import path  # noqa: E402,F401
 
 __all__ = [
     "Detector",
@@ -33,4 +34,5 @@ __all__ = [
     "crypto",
     "auth",
     "outdated",
+    "path",
 ]

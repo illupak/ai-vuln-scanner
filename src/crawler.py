@@ -34,7 +34,10 @@ log = logging.getLogger(__name__)
 # Path literals found in SPA JS bundles: /api/... and /rest/...
 # The lookahead requires a string terminator (quote/space/punct) so template
 # literals like `/rest/user/${id}` and mid-identifier matches are rejected.
-JS_API_PATH_RE = re.compile(r"""/?(?:api|rest)/[A-Za-z0-9_\-./?&=%~]+(?=["'\s,;)\]})])""")
+# `{` is a terminator too: it closes a JS template-literal placeholder, so
+# `/rest/products/search?q=${e}` matches as `/rest/products/search?q=$`
+# (the `$` is stripped in post-processing).
+JS_API_PATH_RE = re.compile(r"""/?(?:api|rest)/[A-Za-z0-9_\-./?&=%~$]+(?=["'\s,;)\]}{])""")
 
 
 @dataclass
@@ -248,7 +251,14 @@ class Crawler:
         """Pull /api/... and /rest/... path literals out of JS source."""
         out: list[str] = []
         for m in JS_API_PATH_RE.finditer(js_text):
-            path = m.group(0).rstrip()
+            raw = m.group(0).rstrip()
+            # Template-literal placeholders leave a dangling `$` (e.g.
+            # `/rest/user/${id}` -> `/rest/user/$`); strip it and the
+            # slash that preceded it.
+            had_placeholder = raw.endswith("$")
+            path = raw.rstrip("$")
+            if had_placeholder:
+                path = path.rstrip("/")
             if not path.startswith("/"):
                 path = "/" + path
             if not path.startswith(("/api/", "/rest/")):

@@ -32,6 +32,9 @@ DEFAULT_ID_PATTERNS: tuple[str, ...] = (
     r"^order(id)?$",
     r"^doc(id)?$",
     r"^file(id)?$",
+    r"^email(id)?$",
+    r"^user$",
+    r"^mail$",
 )
 DEFAULT_TEST_IDS: tuple[str, ...] = ("1", "2", "100", "9999")
 
@@ -47,7 +50,13 @@ class IdorDetector(Detector):
 
     def scan(self, endpoint: Endpoint) -> list[Finding]:
         findings: list[Finding] = []
-        for param in endpoint.params or self._query_params(endpoint.url):
+        params = endpoint.params or self._query_params(endpoint.url)
+
+        # If no params found, but looks like an API, try common parameters
+        if not params and ("/api/" in endpoint.url.lower() or "/rest/" in endpoint.url.lower()):
+            params = ["id", "uid", "user", "email"]
+
+        for param in params:
             if not self._is_id_like(param):
                 continue
             baseline = self.fetch(endpoint.url, raise_for_status=False)
@@ -101,6 +110,16 @@ class IdorDetector(Detector):
         if any(sig in low for sig in (
             "unauthorized", "forbidden", "login required",
             "access denied", "403 forbidden", "404 not found",
+        )):
+            return False
+        # Router/SPA catch-all error pages (e.g. "Unexpected path",
+        # "Cannot GET", "No route") are not resources — they reflect the
+        # URL back at us and would otherwise be indistinguishable from
+        # a real object. Requiring a non-error, non-echo body keeps the
+        # detector FP-averse.
+        if any(sig in low for sig in (
+            "unexpected path", "cannot get", "cannot post",
+            "no route", "not found", "error:",
         )):
             return False
         return True
