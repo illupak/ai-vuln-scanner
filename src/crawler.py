@@ -5,6 +5,11 @@ Discovers pages via <a href>, <form action>, <iframe src>, <area href>;
 parses forms into structured input lists; respects robots.txt Disallow rules
 (simple prefix matching); dedupes and caps depth/page count.
 
+SPA support: for HTML pages, same-origin <script src> bundles are fetched and
+scanned for "/api/..." and "/rest/..." path literals, which become discovered
+links. This is what surfaces the real API surface of client-side-routed apps
+(Juice Shop, React/Angular SPAs) whose HTML never links to their endpoints.
+
 The crawler only ever follows links within the target's origin (same
 host:port), which keeps scans scoped. Out-of-scope links are reported on the
 page's `links` list but never fetched.
@@ -12,6 +17,7 @@ page's `links` list but never fetched.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse
 
@@ -25,6 +31,11 @@ from src.scope import Scope
 
 log = logging.getLogger(__name__)
 
+# Path literals found in SPA JS bundles: /api/... and /rest/...
+# The lookahead requires a string terminator (quote/space/punct) so template
+# literals like `/rest/user/${id}` and mid-identifier matches are rejected.
+JS_API_PATH_RE = re.compile(r"""/?(?:api|rest)/[A-Za-z0-9_\-./?&=%~]+(?=["'\s,;)\]})])""")
+
 
 @dataclass
 class CrawlConfig:
@@ -32,6 +43,9 @@ class CrawlConfig:
     max_pages: int = 50
     respect_robots: bool = True
     same_host_only: bool = True
+    # SPA support: fetch same-origin <script> bundles and extract /api + /rest paths.
+    extract_js_api_paths: bool = True
+    max_js_bundles: int = 5
 
 
 @dataclass
@@ -104,6 +118,7 @@ class Crawler:
         self._errors: list[str] = []
         self._disallowed_prefixes: list[str] = []
         self._robots_fetched = False
+        self._fetched_bundles: set[str] = set()
         self._origin_netloc = ""
         self._origin_scheme = ""
 
@@ -176,6 +191,8 @@ class Crawler:
                 title = soup.title.string.strip()
             base = resp.url or requested
             links = self._parse_links(soup, base)
+            if self._config.extract_js_api_paths:
+                links.extend(self._js_api_links(soup, base))
             forms = self._parse_forms(soup, base)
         return CrawledPage(
             url=resp.url or requested,
@@ -194,6 +211,51 @@ class Crawler:
             if raw:
                 out.append(urljoin(base, raw))
         return out
+
+    def _js_api_links(self, soup: BeautifulSoup, base: str) -> list[str]:
+        """Fetch same-origin <script> bundles and extract /api + /rest paths.
+
+        SPA apps (Angular/React) put their whole API surface in JS bundles the
+        HTML never links to; without this, crawls of such targets find only
+        the shell page. Bundle fetches are cached per-crawl and capped.
+        """
+        out: list[str] = []
+        seen: set[str] = set()
+        for tag in soup.find_all("script"):
+            raw = str(tag.get("src") or "").strip()
+            if not raw:
+                continue
+            bundle = urljoin(base, raw)
+            if not self._in_scope(bundle) or bundle in self._fetched_bundles:
+                continue
+            self._fetched_bundles.add(bundle)
+            if len(self._fetched_bundles) > self._config.max_js_bundles:
+                continue
+            resp = self.fetch(bundle)
+            if resp is None or resp.status_code != 200 or not resp.text:
+                continue
+            for path in self._extract_api_paths(resp.text):
+                full = urljoin(base, path)
+                if full not in seen:
+                    seen.add(full)
+                    out.append(full)
+        if out:
+            log.info("js bundle extraction: %d api paths", len(out))
+        return out
+
+    @staticmethod
+    def _extract_api_paths(js_text: str) -> list[str]:
+        """Pull /api/... and /rest/... path literals out of JS source."""
+        out: list[str] = []
+        for m in JS_API_PATH_RE.finditer(js_text):
+            path = m.group(0).rstrip()
+            if not path.startswith("/"):
+                path = "/" + path
+            if not path.startswith(("/api/", "/rest/")):
+                continue
+            out.append(path)
+        # Keep first-seen order, drop duplicates (identical literals repeat a lot).
+        return list(dict.fromkeys(out))
 
     @staticmethod
     def _parse_forms(soup: BeautifulSoup, base: str) -> list[dict]:

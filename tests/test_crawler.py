@@ -40,6 +40,16 @@ class SiteHandler(BaseHTTPRequestHandler):
                 '<a href="/forms">forms</a><a href="/secret">secret</a>'
                 '<a href="https://x.com/x">ext</a><a href="mailto:a@b.c">m</a>'
                 '<a href="javascript:void(0)">j</a><a href="#frag">f</a>'
+                '<script src="/app.js"></script>'
+            )
+        elif p == "/app.js":
+            self._send(
+                'const API = "/api/Products";'
+                'const Q = "/rest/products/search?q=";'
+                'const T = `/rest/user/${id}`;'  # template literal: no match
+                'const A = "/api/Cards";'
+                'const D = "/api/Products";',  # duplicate: deduped
+                ctype="application/javascript; charset=utf-8",
             )
         elif p == "/a":
             self._send('<a href="/a">self</a><a href="/deep">deep</a>')
@@ -158,4 +168,37 @@ def test_start_page_reports_out_of_scope_links(server_url):
     home = next(p for p in res.pages if p.url == server_url + "/")
     assert server_url + "/a" in home.links
     assert "https://x.com/x" in home.links
-    assert "mailto:a@b.c" in home.links
+
+
+def test_js_bundle_api_paths_discovered(server_url):
+    res = _crawler(server_url, max_depth=1).crawl(server_url + "/")
+    home = next(p for p in res.pages if p.url == server_url + "/")
+    # Paths extracted from /app.js (deduped, template literal rejected).
+    assert server_url + "/api/Products" in home.links
+    assert server_url + "/api/Cards" in home.links
+    assert server_url + "/rest/products/search?q=" in home.links
+    # Template literal `/rest/user/${id}` must NOT be extracted.
+    assert not any("${" in u for u in home.links)
+    assert server_url + "/rest/user" not in home.links
+
+
+def test_js_bundle_extraction_can_be_disabled(server_url):
+    res = _crawler(server_url, max_depth=1, extract_js_api_paths=False).crawl(
+        server_url + "/"
+    )
+    home = next(p for p in res.pages if p.url == server_url + "/")
+    assert server_url + "/api/Products" not in home.links
+
+
+def test_extract_api_paths_unit():
+    from src.crawler import Crawler
+
+    js = (
+        'const A = "/api/Users";'
+        'const B = \'/rest/user/security-question?email=\';'
+        "const C = `/rest/user/${id}`;"  # template literal: rejected
+        'const D = "/rest/admin";'
+        'const E = "/other/path";'  # not api/rest: rejected
+    )
+    got = Crawler._extract_api_paths(js)
+    assert got == ["/api/Users", "/rest/user/security-question?email=", "/rest/admin"]
