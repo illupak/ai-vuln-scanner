@@ -1,6 +1,43 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 13 (SPA JS-bundle endpoint discovery) COMPLETE. 339/339 tests, HEAD `a46242e`.
+## Status: Session 14 (OWASP Top 10 coverage) COMPLETE. 369/369 tests, HEAD `d8db8aa`.
+
+## What S14 did (OWASP Top 10 scanning on ALL endpoints + findings-driven report)
+User directive: "edit the script that when it is used it gets all the end points and
+scans for OWASP top 10 vulnerabilities on all the end points and makes a report
+according to the findings." Discovery already found all endpoints (S13); S14 added the
+OWASP layer:
+- **`src/owasp.py`**: OWASP Top 10 2021 taxonomy (A01-A10, name + description),
+  `CATEGORY_TO_OWASP` mapping (xss/sqli->A03, idor->A01, ssrf->A10, misconfig->A05,
+  crypto->A02, auth->A07, outdated->A06), `coverage_summary()` for report tables.
+- **`Finding.owasp`** field; `Detector._finding()` and detection-engine error findings
+  auto-derive the OWASP code from the detector category.
+- **4 new passive detectors** (safe GETs only, no payloads; one AGGREGATED finding per
+  endpoint — the dedupe key `(category,url,param)` collapses same-endpoint findings):
+  - `misconfig` (A05): missing CSP/X-Frame-Options/X-Content-Type-Options/
+    Referrer-Policy (+HSTS on HTTPS).
+  - `crypto` (A02): cleartext HTTP (non-loopback hosts only) + cookies w/o Secure on HTTPS.
+  - `auth` (A07): cookies w/o HttpOnly / SameSite.
+  - `outdated` (A06): Server/X-Powered-By banner + version disclosure.
+- `severity.CATEGORY_BASE` for the 4 new categories; `ALL_CATEGORIES` now 8 entries.
+- **Reports (MD + PDF)**: OWASP column in the findings table, per-finding `**OWASP:**`
+  line, new **OWASP Top 10 Coverage** table (A01-A10 x automated? x finding count),
+  methodology text updated. AI analyzer/report-writer prompts carry the OWASP code.
+- **Test-infra fix**: `fake_http` fixtures now also stub `src.detectors.base.grab`
+  (passive detectors fetch EVERY endpoint; before the fix they hammered the dead
+  `target.test` host at ~3.5s retry-backoff per fetch — one cache test went 64s->2s).
+**Verified live on Juice Shop** (`common.txt`, ffuf delay 30, 2 threads):
+- 16 endpoints -> 16 findings, ALL `A05/misconfig` Medium 4.3: every endpoint missing
+  `Content-Security-Policy` + `Referrer-Policy` (Juice Shop DOES send XFO + XCTO so
+  those are not flagged — detector is precise). Zero false positives on the SPA shell.
+- Report `/tmp/juice-owasp/report.md`: findings table with OWASP column, coverage table
+  shows A01/A02/A03/A05/A06/A07/A10 automated (A04/A08/A09 = manual-review rows),
+  per-finding OWASP mapping. PDF identical. Server healthy after (root 200, search 200).
+- NOTE: 0 XSS/SQLi/IDOR/SSRF findings because the 16 endpoints carry no query params
+  (JS-extracted path literals; `?q=` search route not in this endpoint set) — the
+  param-driven detectors only fire on endpoints with params, by design.
+**Tests:** 369/369 (was 339; +30: owasp taxonomy, 4 detector suites, report OWASP
+sections, base-category set, PDF owasp). Commit tag: T14 (HEAD `d8db8aa`).
 
 ## What S11 did (kill the "everything is a valid endpoint" false positives)
 Root cause: targets like Juice Shop are client-side-routed SPAs whose server returns
