@@ -1,6 +1,6 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 12 (-mc 200-399 + ffuf-native -fw) COMPLETE. 336/336 tests, HEAD `5574a52`.
+## Status: Session 13 (SPA JS-bundle endpoint discovery) COMPLETE. 339/339 tests, HEAD `a46242e`.
 
 ## What S11 did (kill the "everything is a valid endpoint" false positives)
 Root cause: targets like Juice Shop are client-side-routed SPAs whose server returns
@@ -199,6 +199,33 @@ silently filters nothing (verified live: `-fw 413` returned all 172 shell hits).
   `/robots.txt`), zero shell garbage, zero 500 noise; server healthy after.
 **Tests:** 336/336 (was 333; +3: -mc/-fw argv, ffuf-native word-count probe, empty-probe).
 Commit tag: T12.2 (HEAD `5574a52`).
+
+## What S13 did (SPA JS-bundle endpoint discovery — "scan shows no endpoints" FIX)
+User report: "tool still not working / not showing all available endpoints" on Juice Shop
+(localhost:3000). Root cause: the crawler only extracted `<a href>` / `<form>` links from
+HTML. Juice Shop is an Angular SPA — its real API surface lives in the JS bundles
+(`/main.js` 784KB), which HTML never links to. So crawls found only the shell page `/`.
+**Fix (`src/crawler.py`, commit `a46242e`):**
+- New `CrawlConfig.extract_js_api_paths` (default True) + `max_js_bundles` (default 5).
+- `_js_api_links()`: for each same-origin `<script src>` on an HTML page, fetch the bundle
+  (cached per-crawl in `_fetched_bundles`, capped), regex-extract `/api/...` and `/rest/...`
+  path literals, urljoin against base, add to page links. Extracted paths then flow through
+  the normal crawl queue (fetch + verify + record), so each reported endpoint is a REAL
+  live response, not a guess.
+- `JS_API_PATH_RE` uses a terminator lookahead so template literals (`/rest/user/${id}`)
+  and mid-identifier matches are rejected; `_extract_api_paths()` normalizes + dedupes.
+**Verified live on Juice Shop** (`common.txt`, ffuf delay 30, 2 threads):
+- `js bundle extraction: 11 api paths` from `/main.js`.
+- Scan now saves **16 endpoints** (was 5): `/`, `/api/Products` 200, `/api/BasketItems` 401,
+  `/api/SecurityAnswers` 401, `/api/SecurityQuestions` 200, `/api/Quantitys` 200,
+  `/rest/captcha` 200, `/rest/user/security-question?email=` 200, `/rest/country-mapping` 500,
+  `/rest/admin` 500, `/rest/track-order` 500, `/rest/products` 500, plus `/assets` 301,
+  `/media` 301, `/metrics` 200, `/robots.txt` 200. Server healthy after (root 200, search 200).
+- NOTE: `/rest/*` 500s are Juice Shop behavior (route exists, handler errors on empty params)
+  — they are REAL endpoints, not shell noise; they appear because the crawler records them
+  (the `-mc 200-399` 500-exclusion only applies to ffuf discovery).
+**Tests:** 339/339 (was 336; +3 crawler: JS paths discovered from `/app.js`, extraction
+disable-flag, `_extract_api_paths` unit re template literals). Commit tag: T13 (HEAD `a46242e`).
 
 ## Next / proposed tasks (from S7 backlog, still open)
 - Options/subcommands polish; colored/pretty CLI output
