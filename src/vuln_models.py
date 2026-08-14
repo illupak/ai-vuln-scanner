@@ -18,10 +18,11 @@ class Finding:
     """
 
     name: str                       # human name, e.g. "Cross-Site Scripting (XSS)"
-    category: str                   # machine id: xss | sqli | idor | ssrf
+    category: str                   # machine id: xss | sqli | idor | ssrf | ...
     url: str                        # endpoint the issue was found on
     method: str = "GET"
     param: str = ""                 # parameter that was exercised (if any)
+    owasp: str = ""                 # OWASP Top 10 2021 code, e.g. "A03" (derived from category when empty)
     severity: float = 0.0           # CVSS-like 0-10, filled by later stages
     confidence: float = 0.0         # 0.0-1.0 detector confidence
     evidence: str = ""              # snippet proving the issue

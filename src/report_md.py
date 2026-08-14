@@ -61,6 +61,35 @@ def _ai_notes(f: Finding) -> str:
     return "\n\n" + "  \n".join(parts) if parts else ""
 
 
+def _owasp_name(f: Finding) -> str:
+    """Human name for a finding's OWASP code ('' when unknown)."""
+    code = (f.owasp or "").strip()
+    if not code:
+        from src.owasp import owasp_code_for
+        code = owasp_code_for(f.category)
+    if not code:
+        return ""
+    from src.owasp import owasp_name
+    return owasp_name(code)
+
+
+def _owasp_coverage_block(findings: list[Finding]) -> str:
+    """Render the OWASP Top 10 coverage table (A01-A10 + findings counts)."""
+    from src.owasp import coverage_summary
+    rows = coverage_summary(findings)
+    lines = [
+        "| Code | Category | Automated | Findings |",
+        "|---|---|---|---|",
+    ]
+    for row in rows:
+        lines.append(
+            f"| {row['code']} | {_esc(row['name'])} "
+            f"| {'yes' if row['automated'] else 'no (manual)'} "
+            f"| {row['finding_count']} |"
+        )
+    return "\n".join(lines)
+
+
 def _severity_summary_block(findings: list[Finding]) -> str:
     summary = severity_summary(findings)
     order = ["Critical", "High", "Medium", "Low", "Info"]
@@ -99,12 +128,13 @@ def generate_markdown(findings: list[Finding], context: ReportContext | None = N
     out.append("## Findings")
     out.append("")
     if findings:
-        mde_table = ["| Severity | Score | Type | URL | Param |"]
-        mde_table.append("|---|---|---|---|---|")
+        mde_table = ["| Severity | Score | Type | OWASP | URL | Param |"]
+        mde_table.append("|---|---|---|---|---|---|")
         for f in findings:
             score = score_finding(f)
             mde_table.append(
                 f"| {label_for(score)} | {score:.1f} | {_esc(f.category)} "
+                f"| {_esc(f.owasp or '-')} "
                 f"| {_esc(f.url)} | {_esc(f.param) or '-'} |"
             )
         out.append("\n".join(mde_table))
@@ -112,6 +142,18 @@ def generate_markdown(findings: list[Finding], context: ReportContext | None = N
     else:
         out.append("_No vulnerabilities detected._")
         out.append("")
+
+    # OWASP Top 10 coverage
+    out.append("## OWASP Top 10 Coverage")
+    out.append("")
+    out.append(
+        "Findings are mapped to the OWASP Top 10 (2021). Categories marked "
+        "`no (manual)` have no automated detector in this tool and require "
+        "manual review."
+    )
+    out.append("")
+    out.append(_owasp_coverage_block(findings))
+    out.append("")
 
     # Per-finding detail
     for i, f in enumerate(sorted(
@@ -124,6 +166,7 @@ def generate_markdown(findings: list[Finding], context: ReportContext | None = N
         out.append(f"- **Method:** {_esc(f.method)}")
         if f.param:
             out.append(f"- **Parameter:** `{_esc(f.param)}`")
+        out.append(f"- **OWASP:** {_esc(f.owasp or '-')} ({_esc(_owasp_name(f))})")
         out.append(f"- **Severity:** {label_for(score)} ({score:.1f}/10)")
         out.append(f"- **Confidence:** {f.confidence:.0%}")
         out.append(f"- **Detector:** {_esc(f.detector) or f.category}")
@@ -157,7 +200,10 @@ def generate_markdown(findings: list[Finding], context: ReportContext | None = N
     out.append(
         "Target endpoint discovery by crawling + content discovery (ffuf); "
         "detection via lightweight heuristic payload probes across XSS, SQLi, "
-        "IDOR and SSRF. Severity is a CVSS-like 0–10 heuristic score."
+        "IDOR and SSRF, plus passive header checks for misconfiguration, "
+        "crypto, auth and outdated-component issues. Every finding is mapped "
+        "to the OWASP Top 10 (2021). Severity is a CVSS-like 0–10 heuristic "
+        "score."
     )
     out.append("")
 

@@ -21,6 +21,10 @@ CATEGORY_BASE: dict[str, float] = {
     "ssrf": 7.5,   # internal network access + cloud-metadata risk
     "idor": 6.5,   # horizontal/vertical authz bypass
     "xss": 6.0,     # reflected/stored XSS — session theft
+    "crypto": 6.0,  # cleartext transport / missing Secure — data exposure
+    "auth": 5.5,    # weak session cookie flags — session hijacking
+    "misconfig": 4.5,  # missing security headers — defense weakening
+    "outdated": 4.0,   # version disclosure — CVE targeting
 }
 
 # Evidence markers that strongly suggest proof vs. blind guess.

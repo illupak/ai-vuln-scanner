@@ -40,8 +40,12 @@ def _parse_json_strict(provider: AIProvider, prompt: str, *, temperature: float 
 
 def _finding_context(f: Finding) -> str:
     """Compact, evidence-first context string for the LLM prompt."""
+    from src.owasp import owasp_code_for, owasp_name
+    code = (f.owasp or "").strip() or owasp_code_for(f.category)
+    owasp_line = f"OWASP Top 10: {code} ({owasp_name(code)})" if code else ""
     return (
         f"Category: {f.category}\n"
+        f"{owasp_line}\n"
         f"URL: {f.url}\n"
         f"Method: {f.method}\n"
         f"Param: {f.param or '(none)'}\n"

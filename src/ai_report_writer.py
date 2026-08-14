@@ -17,6 +17,7 @@ import logging
 from typing import Optional
 
 from src.ai_providers.base import AIProvider, strip_code_fence
+from src.owasp import owasp_code_for
 from src.report_md import ReportContext
 from src.severity import label_for, score_finding, severity_summary
 from src.vuln_models import Finding
@@ -41,6 +42,7 @@ def _serialize_findings(findings: list[Finding]) -> list[dict]:
             "id": fid,
             "name": f.name,
             "category": f.category,
+            "owasp": (f.owasp or "").strip() or owasp_code_for(f.category),
             "severity": label_for(score),
             "score": round(score, 1),
             "url": f.url,
@@ -90,6 +92,7 @@ def _build_finding_prompt(f: Finding) -> str:
         "id": fid,
         "name": f.name,
         "category": f.category,
+        "owasp": (f.owasp or "").strip() or owasp_code_for(f.category),
         "severity": label_for(score),
         "score": round(score, 1),
         "url": f.url,

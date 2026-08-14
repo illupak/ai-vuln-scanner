@@ -50,7 +50,7 @@ def test_report_includes_severity_summary():
 def test_findings_table_has_rows():
     findings = [_f("xss"), _f("sqli", 0.95, "ORA-00933 syntax error 127.0.0.1")]
     md = generate_markdown(findings)
-    assert "| Severity | Score | Type | URL | Param |" in md
+    assert "| Severity | Score | Type | OWASP | URL | Param |" in md
     assert "| xss |" in md
     assert "| sqli |" in md
 
@@ -106,6 +106,23 @@ def test_exec_summary_and_global_remediation_included():
     assert "The target has a moderate risk profile." in md
     assert "## Global Remediation Notes" in md
     assert "Apply input validation everywhere." in md
+
+
+def test_owasp_coverage_section_present():
+    md = generate_markdown([_f("sqli", 0.95, "ORA-00933 syntax error 127.0.0.1")])
+    assert "## OWASP Top 10 Coverage" in md
+    assert "| Code | Category | Automated | Findings |" in md
+    assert "| A01 |" in md          # all ten rows render
+    assert "| A10 |" in md
+    assert "| A03 |" in md          # sqli maps to A03
+    assert "| 1 |" in md            # one finding counted
+
+
+def test_owasp_column_and_detail_line():
+    md = generate_markdown([_f("sqli", 0.95, "ORA-00933 syntax error 127.0.0.1")])
+    assert "| A03 |" in md          # findings table owasp column
+    assert "**OWASP:**" in md
+    assert "Injection" in md        # A03 human name in detail section
 
 
 def test_write_markdown_report_returns_content_and_writes(tmp_path):

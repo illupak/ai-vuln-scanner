@@ -64,6 +64,9 @@ def run_detection(
                     detector=det.name,
                     raw={"error": str(exc)},
                 ))
+                # Surface the detector failure under its OWASP code too.
+                from src.owasp import owasp_code_for
+                findings[-1].owasp = owasp_code_for(det.category)
                 found = []
             findings.extend(found)
     return _dedupe(findings)

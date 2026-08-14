@@ -1,9 +1,34 @@
 """Tests for the PDF report generator (reportlab)."""
+import base64
 import re
+import zlib
 
 from src.report_md import ReportContext
 from src.report_pdf import generate_pdf
 from src.vuln_models import Finding
+
+
+def _pdf_texts(raw: bytes) -> bytes:
+    """Decompress page content streams so text content is grep-able.
+
+    reportlab compresses page content with ASCII85 + FlateDecode; the raw
+    PDF bytes only show object structure. This helper extracts every stream
+    block and inflates it (handles both filters).
+    """
+    out = b""
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", raw, re.DOTALL):
+        blob = m.group(1).strip()
+        if blob.endswith(b"~>"):  # ASCII85 Adobe terminator
+            blob = blob[:-2]
+        try:
+            inflated = zlib.decompress(base64.a85decode(blob, adobe=False))
+        except (zlib.error, ValueError):
+            try:
+                inflated = zlib.decompress(blob)
+            except zlib.error:
+                continue
+        out += inflated
+    return out
 
 
 def _f(category="xss", confidence=0.9, evidence="<script>alert(1)</script>", url="http://target.test/xss", **kw):
@@ -106,3 +131,16 @@ def test_pdf_multipage_large_report(tmp_path):
     assert raw[:5] == b"%PDF-"
     # Page count object markers: /Type /Page appears once per page.
     assert len(re.findall(rb"/Type\s*/Page[^s]", raw)) >= 2
+
+
+def test_pdf_owasp_column_and_coverage_section(tmp_path):
+    """OWASP code column + OWASP Top 10 coverage table render in the PDF."""
+    f = _f("sqli", 0.95, "ORA-00933 syntax error 127.0.0.1")
+    out = tmp_path / "owasp.pdf"
+    generate_pdf([f], str(out))
+    raw = out.read_bytes()
+    texts = _pdf_texts(raw)
+    assert b"OWASP" in texts
+    # sqli -> A03; coverage table lists the code and the category name.
+    assert b"A03" in texts
+    assert b"Injection" in texts

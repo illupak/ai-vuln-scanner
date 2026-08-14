@@ -2,6 +2,7 @@
 import json
 
 import pytest
+import requests
 
 from src.cache import CacheMissError, ScanCache, ScanKey
 from src.config import Settings
@@ -39,6 +40,14 @@ def fake_http(monkeypatch):
         )
 
     monkeypatch.setattr(Crawler, "__init__", patched_init)
+
+    # Detectors fetch via src.detectors.base.grab; make those fail fast and
+    # offline too, otherwise passive detectors hammer the dead target.test
+    # host with ~3.5s of retry backoff per endpoint.
+    def _offline_grab(url, **kwargs):
+        raise requests.ConnectionError("offline fake_http fixture")
+
+    monkeypatch.setattr("src.detectors.base.grab", _offline_grab)
     yield
 
 

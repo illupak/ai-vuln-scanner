@@ -15,7 +15,11 @@ XSS = "xss"
 SQLI = "sqli"
 IDOR = "idor"
 SSRF = "ssrf"
-ALL_CATEGORIES = (XSS, SQLI, IDOR, SSRF)
+MISCONFIG = "misconfig"
+CRYPTO = "crypto"
+AUTH = "auth"
+OUTDATED = "outdated"
+ALL_CATEGORIES = (XSS, SQLI, IDOR, SSRF, MISCONFIG, CRYPTO, AUTH, OUTDATED)
 
 
 class Detector(ABC):
@@ -59,6 +63,9 @@ class Detector(ABC):
             detector=self.__class__.__name__,
             description=overrides.pop("description", self.name),
         )
+        if "owasp" not in overrides:
+            from src.owasp import owasp_code_for
+            base.owasp = owasp_code_for(self.category)
         for k, v in overrides.items():
             setattr(base, k, v)
         return base

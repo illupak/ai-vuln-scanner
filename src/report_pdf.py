@@ -46,6 +46,18 @@ def _clean(text: str) -> str:
     return html.escape(_UNSAFE.sub("", str(text)))
 
 
+def _owasp_name(f: Finding) -> str:
+    """Human name for a finding's OWASP code ('' when unknown)."""
+    code = (f.owasp or "").strip()
+    if not code:
+        from src.owasp import owasp_code_for
+        code = owasp_code_for(f.category)
+    if not code:
+        return ""
+    from src.owasp import owasp_name
+    return owasp_name(code)
+
+
 class _PdfReport:
     def __init__(self, path: str, context: ReportContext):
         self.doc = SimpleDocTemplate(
@@ -127,19 +139,20 @@ class _PdfReport:
         if not findings:
             self._p("No vulnerabilities detected.")
             return
-        rows = [["Severity", "Score", "Type", "URL", "Param"]]
+        rows = [["Severity", "Score", "Type", "OWASP", "URL", "Param"]]
         for f in findings:
             score = score_finding(f)
             rows.append([
                 label_for(score),
                 f"{score:.1f}",
                 f.category,
+                f.owasp or "-",
                 f.url,
                 f.param or "-",
             ])
         table = Table(
             rows,
-            colWidths=[26 * mm, 14 * mm, 18 * mm, 78 * mm, 22 * mm],
+            colWidths=[24 * mm, 12 * mm, 16 * mm, 16 * mm, 70 * mm, 20 * mm],
             repeatRows=1,
         )
         style = [
@@ -165,6 +178,7 @@ class _PdfReport:
         self._kv("URL", f"{f.method} {f.url}")
         if f.param:
             self._kv("Parameter", f.param)
+        self._kv("OWASP", f"{f.owasp or '-'} ({_owasp_name(f)})")
         self._kv("Severity", f"{label_for(score)} ({score:.1f}/10)")
         self._kv("Confidence", f"{f.confidence:.0%}")
         self._kv("Detector", f.detector or f.category)
@@ -193,18 +207,56 @@ class _PdfReport:
         self._heading("Global Remediation Notes")
         self._p(ctx.remediation_notes)
 
+    def _build_owasp_coverage(self, findings: list[Finding]) -> None:
+        self._heading("OWASP Top 10 Coverage")
+        self._p(
+            "Findings are mapped to the OWASP Top 10 (2021). Categories "
+            "marked 'no' have no automated detector in this tool and require "
+            "manual review."
+        )
+        from src.owasp import coverage_summary
+        rows = [["Code", "Category", "Automated", "Findings"]]
+        for row in coverage_summary(findings):
+            rows.append([
+                row["code"],
+                row["name"],
+                "yes" if row["automated"] else "no (manual)",
+                str(row["finding_count"]),
+            ])
+        table = Table(
+            rows,
+            colWidths=[16 * mm, 90 * mm, 30 * mm, 22 * mm],
+            repeatRows=1,
+            hAlign="LEFT",
+        )
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#bdc3c7")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#ecf0f1")]),
+        ]))
+        self.story.append(table)
+        self.story.append(Spacer(1, 5 * mm))
+
     def _build_methodology(self) -> None:
         self._heading("Methodology")
         self._p(
             "Target endpoint discovery by crawling + content discovery (ffuf); "
-            "detection via lightweight heuristic payload probes across XSS, SQLi, "
-            "IDOR and SSRF. Severity is a CVSS-like 0-10 heuristic score."
+            "detection via lightweight heuristic payload probes across XSS, "
+            "SQLi, IDOR and SSRF, plus passive header checks for "
+            "misconfiguration, crypto, auth and outdated-component issues. "
+            "Every finding is mapped to the OWASP Top 10 (2021). Severity is "
+            "a CVSS-like 0-10 heuristic score."
         )
 
     def render(self, findings: list[Finding], ctx: ReportContext) -> str:
         self._build_header(ctx)
         self._build_exec_summary(findings, ctx)
         self._build_findings_table(findings)
+        self._build_owasp_coverage(findings)
         for f in sorted(findings, key=score_finding, reverse=True):
             self._build_finding_detail(f)
         self._build_remediation(ctx)

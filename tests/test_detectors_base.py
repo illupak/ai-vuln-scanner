@@ -99,4 +99,7 @@ class TestDetectorBase:
         assert det.fetch("http://127.0.0.1:1/") is None
 
     def test_categories_complete(self):
-        assert set(ALL_CATEGORIES) == {"xss", "sqli", "idor", "ssrf"}
+        assert set(ALL_CATEGORIES) == {
+            "xss", "sqli", "idor", "ssrf",
+            "misconfig", "crypto", "auth", "outdated",
+        }

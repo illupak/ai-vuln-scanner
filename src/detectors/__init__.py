@@ -13,6 +13,10 @@ from src.detectors import xss  # noqa: E402,F401
 from src.detectors import sqli  # noqa: E402,F401
 from src.detectors import idor  # noqa: E402,F401
 from src.detectors import ssrf  # noqa: E402,F401
+from src.detectors import misconfig  # noqa: E402,F401
+from src.detectors import crypto  # noqa: E402,F401
+from src.detectors import auth  # noqa: E402,F401
+from src.detectors import outdated  # noqa: E402,F401
 
 __all__ = [
     "Detector",
@@ -25,4 +29,8 @@ __all__ = [
     "sqli",
     "idor",
     "ssrf",
+    "misconfig",
+    "crypto",
+    "auth",
+    "outdated",
 ]
