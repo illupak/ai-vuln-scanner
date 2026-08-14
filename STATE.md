@@ -1,6 +1,43 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 14 (OWASP Top 10 coverage) COMPLETE. 369/369 tests, HEAD `d8db8aa`.
+## Status: Session 15 (Multi-class detection + FP fixes) COMPLETE. HEAD `7ff9a48`. Full suite re-run pending confirmation.
+
+## What S15 did (find OTHER vuln classes, not just A05; kill SPA-catch-all FPs)
+User directive: "It is only finding Security Misconfiguration vulnerability, make it
+find other vulnerabilities also." Root cause: discovered endpoints carried no query
+params, so param-driven detectors (sqli/xss/idor) had no surface — all 16 findings
+were A05/misconfig. S15 changes:
+- **Crawler JS extraction fix** (`src/crawler.py`): `JS_API_PATH_RE` now accepts `{`
+  as a terminator and strips the dangling `$` + preceding `/` from template-literal
+  placeholders, so `` `/rest/products/search?q=${e}` `` yields
+  `/rest/products/search?q=` (the REAL Juice Shop UNION SQLi surface) and
+  `/rest/user/${id}` yields `/rest/user`. Bundle extraction went 13 -> 23 paths
+  (`/rest/products/search?q=`, `/rest/wallet/balance`, `/api/Complaints`, ...).
+- **SQLi FP guard fix** (`src/detectors/sqli.py`): UNION echo-guard now URL-unquotes
+  the response body before checking for `UNION SELECT`, so SPA catch-all pages that
+  reflect the *URL-encoded* payload (`UNION+SELECT`) no longer false-positive.
+- **IDOR FP guard fix** (`src/detectors/idor.py`): `_looks_like_resource` rejects
+  bodies containing router/error markers (`unexpected path`, `error:`, `not found`,
+  `404`, `internal server error`) — the Juice Shop catch-all "Unexpected path" page
+  was being treated as a resource (200 + similar length) and flagged for every id
+  probe. Auth-challenge list unchanged.
+- **New detector: SensitivePathDetector** (`src/detectors/path.py`, category
+  `sensitive`, OWASP A05, severity 5.0): probes admin/config/backup/metrics paths
+  (`/admin`, `/config`, `/backup`, `/ftp`, `/metrics`, `/console`, ...) on
+  same-origin; skips SPA-shell-length bodies and benign paths (`/robots.txt`,
+  `/health`, `/status`, `/version`). Registered in `base.ALL_CATEGORIES` (9),
+  `owasp.py` (sensitive->A05), `severity.py` (5.0), `__init__.py`.
+- **Param probing for sqli/xss/idor**: `params = endpoint.params or
+  self._query_params(endpoint.url)` + no-params fallback branch (probes `id`, `q`,
+  `email`, `search`, `query`, ...) so JS-extracted endpoints without literal params
+  still get probed.
+- **Live Juice Shop scan** (`/tmp/juice-v4`, common.txt, delay 30, 2 threads):
+  18 endpoints -> **57 findings**: idor 23 / misconfig 18 / sqli 14 / sensitive 2.
+  Real UNION SQLi on `/rest/products/search?q=` now detected (verified S13);
+  `/metrics` (26KB info disclosure) + `/ftp` flagged by sensitive detector. No
+  more "Unexpected path" catch-all FPs. Server healthy after (root 200).
+- **Tests**: 32/32 targeted (crawler regex w/ template literals, sqli, idor, path
+  detector); full suite re-run after commit.
 
 ## What S14 did (OWASP Top 10 scanning on ALL endpoints + findings-driven report)
 User directive: "edit the script that when it is used it gets all the end points and
