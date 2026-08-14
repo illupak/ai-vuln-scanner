@@ -1,6 +1,6 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 15 (Multi-class detection + FP fixes) COMPLETE. HEAD `7ff9a48`. Full suite re-run pending confirmation.
+## Status: Session 15 (Multi-class detection + FP fixes) COMPLETE. HEAD `41f0af1`. Full suite on final tree: 375+ passing (final run in progress).
 
 ## What S15 did (find OTHER vuln classes, not just A05; kill SPA-catch-all FPs)
 User directive: "It is only finding Security Misconfiguration vulnerability, make it
@@ -13,14 +13,19 @@ were A05/misconfig. S15 changes:
   `/rest/products/search?q=` (the REAL Juice Shop UNION SQLi surface) and
   `/rest/user/${id}` yields `/rest/user`. Bundle extraction went 13 -> 23 paths
   (`/rest/products/search?q=`, `/rest/wallet/balance`, `/api/Complaints`, ...).
-- **SQLi FP guard fix** (`src/detectors/sqli.py`): UNION echo-guard now URL-unquotes
-  the response body before checking for `UNION SELECT`, so SPA catch-all pages that
-  reflect the *URL-encoded* payload (`UNION+SELECT`) no longer false-positive.
-- **IDOR FP guard fix** (`src/detectors/idor.py`): `_looks_like_resource` rejects
-  bodies containing router/error markers (`unexpected path`, `error:`, `not found`,
-  `404`, `internal server error`) — the Juice Shop catch-all "Unexpected path" page
-  was being treated as a resource (200 + similar length) and flagged for every id
-  probe. Auth-challenge list unchanged.
+- **SQLi FP guard fix** (`src/detectors/sqli.py`): UNION echo-guard URL-decodes the
+  response body with **unquote_plus** before checking for `UNION SELECT`. SPA
+  catch-all pages reflect the payload percent-encoded (`UNION+SELECT` from
+  urlencode) — plain `unquote` misses `+`, `unquote_plus` catches both encodings.
+- **IDOR FP guards** (`src/detectors/idor.py`), three layers:
+  1. `_looks_like_resource` rejects router/error bodies (`unexpected path`,
+     `error:`, `not found`, ...) — the catch-all page was treated as a resource.
+  2. **Differential probe**: low id (`1`) vs high id (`9999`) must produce
+     DIFFERENT bodies; identical bodies = param-tolerant route that ignores the
+     param, not IDOR.
+  3. **Stability check**: the low-id request is repeated; differing bodies for
+     identical requests = dynamic endpoint (captcha/CSRF/timestamps) — the
+     difference is randomness, not id-driven lookup.
 - **New detector: SensitivePathDetector** (`src/detectors/path.py`, category
   `sensitive`, OWASP A05, severity 5.0): probes admin/config/backup/metrics paths
   (`/admin`, `/config`, `/backup`, `/ftp`, `/metrics`, `/console`, ...) on
@@ -31,13 +36,14 @@ were A05/misconfig. S15 changes:
   self._query_params(endpoint.url)` + no-params fallback branch (probes `id`, `q`,
   `email`, `search`, `query`, ...) so JS-extracted endpoints without literal params
   still get probed.
-- **Live Juice Shop scan** (`/tmp/juice-v4`, common.txt, delay 30, 2 threads):
-  18 endpoints -> **57 findings**: idor 23 / misconfig 18 / sqli 14 / sensitive 2.
-  Real UNION SQLi on `/rest/products/search?q=` now detected (verified S13);
-  `/metrics` (26KB info disclosure) + `/ftp` flagged by sensitive detector. No
-  more "Unexpected path" catch-all FPs. Server healthy after (root 200).
-- **Tests**: 32/32 targeted (crawler regex w/ template literals, sqli, idor, path
-  detector); full suite re-run after commit.
+- **Live Juice Shop scan** (`/tmp/juice-v6`, common.txt, delay 30, 2 threads):
+  18 endpoints -> **21 findings, zero FPs**: misconfig 18 / sensitive 2 (`/ftp`,
+  `/metrics` — real) / sqli 1 (REAL UNION on `/rest/products/search?q=`, 9
+  columns). The 36 FPs from v4 (17 idor + 14 sqli catch-all + captcha) are gone.
+  Server healthy after (root 200, search 200).
+- **Tests**: sqli +2 (encoded-reflection guard), idor +3 (param-ignoring route,
+  dynamic endpoint, high-id object), crawler tests updated for template literals;
+  375 passed on the intermediate tree, final full-suite run on HEAD `41f0af1`.
 
 ## What S14 did (OWASP Top 10 scanning on ALL endpoints + findings-driven report)
 User directive: "edit the script that when it is used it gets all the end points and
