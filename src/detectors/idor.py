@@ -62,33 +62,55 @@ class IdorDetector(Detector):
             baseline = self.fetch(endpoint.url, raise_for_status=False)
             if baseline is None or baseline.status_code != 200:
                 continue
-            for tid in self.test_ids:
-                test_url = self._with_param(endpoint.url, param, tid)
-                resp = self.fetch(test_url, raise_for_status=False)
-                if resp is None:
-                    continue
-                if self._looks_like_resource(resp, baseline):
-                    findings.append(
-                        self._finding(
-                            endpoint,
-                            param=param,
-                            confidence=0.7,
-                            evidence=self._evidence(resp),
-                            description=(
-                                f"Resource endpoint accepts any value of "
-                                f"parameter '{param}' (tested `{tid}`) and "
-                                f"returns a resource-like response "
-                                f"(status={resp.status_code}, "
-                                f"len={len(resp.text)}), indicating no "
-                                "authorization check on the resource ID."
-                            ),
-                            raw={"tested_id": tid,
-                                 "status": resp.status_code,
-                                 "length": len(resp.text),
-                                 "baseline_length": len(baseline.text)},
-                        )
-                    )
-                    break  # one finding per parameter
+            # Differential IDOR probe: fetch the same param with two very
+            # different values. If the app ignores the parameter (a common
+            # REST pattern for unknown params), both responses are
+            # identical — that is NOT an IDOR, it is just a
+            # param-tolerant route. If the responses diverge, the app
+            # actually used the id in a lookup; a resource-like answer to
+            # a low id without any auth challenge is the IDOR signal.
+            low_url = self._with_param(endpoint.url, param, self.test_ids[0])
+            high_url = self._with_param(endpoint.url, param, self.test_ids[-1])
+            low_resp = self.fetch(low_url, raise_for_status=False)
+            high_resp = self.fetch(high_url, raise_for_status=False)
+            if low_resp is None or high_resp is None:
+                continue
+            # Stability check: dynamic endpoints (captchas, CSRF tokens,
+            # timestamps, random ads) return a different body for the SAME
+            # request — any id-driven "difference" is then meaningless.
+            low_repeat = self.fetch(low_url, raise_for_status=False)
+            if low_repeat is None or low_repeat.text != low_resp.text:
+                continue
+            if not (
+                self._looks_like_resource(low_resp, baseline)
+                and self._looks_like_resource(high_resp, baseline)
+            ):
+                continue
+            if low_resp.text == high_resp.text:
+                # Identical bodies -> parameter value had no effect.
+                continue
+            findings.append(
+                self._finding(
+                    endpoint,
+                    param=param,
+                    confidence=0.7,
+                    evidence=self._evidence(low_resp),
+                    description=(
+                        f"Object lookup on '{param}' returns resource-like "
+                        f"responses for both `{self.test_ids[0]}` and "
+                        f"`{self.test_ids[-1]}` with DIFFERENT bodies "
+                        f"(status={low_resp.status_code}, "
+                        f"len={len(low_resp.text)} vs {len(high_resp.text)}), "
+                        "indicating the id is used to fetch an object "
+                        "without an authorization check."
+                    ),
+                    raw={"low_id": self.test_ids[0], "high_id": self.test_ids[-1],
+                         "status": low_resp.status_code,
+                         "low_length": len(low_resp.text),
+                         "high_length": len(high_resp.text),
+                         "baseline_length": len(baseline.text)},
+                )
+            )
         return findings
 
     # ------------------------------------------------------------------

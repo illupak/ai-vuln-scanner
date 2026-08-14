@@ -1,7 +1,7 @@
 """Tests for the error-based SQLi detector against a local fixture server."""
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import pytest
 
@@ -58,6 +58,14 @@ class Handler(BaseHTTPRequestHandler):
         elif parts.path == "/union-reflect":
             # App reflects the raw payload (query echo) — must NOT be flagged.
             self._send(f"<html><body>echo: {q}</body></html>", status=200)
+        elif parts.path == "/union-reflect-encoded":
+            # App reflects the payload percent-encoded with `+` spaces (SPA
+            # router catch-all style, e.g. Juice Shop's "Unexpected path").
+            # Decoded it contains "UNION SELECT" — must NOT be flagged either.
+            self._send(
+                f"<html><title>Error: Unexpected path: /x?{quote_plus(q)}</title></html>",
+                status=500,
+            )
         elif parts.path == "/baseline":
             # SQL error appears in BOTH baseline and injected responses — should be skipped
             self._send(
@@ -127,6 +135,12 @@ def test_union_query_echo_is_not_flagged(url, det):
     # If the app reflects the raw payload (contains "UNION SELECT"), that is
     # query echo, not UNION execution — must stay FP-averse.
     assert det.scan(ep(url + "/union-reflect?id=x")) == []
+
+
+def test_union_encoded_reflection_is_not_flagged(url, det):
+    # SPA router catch-alls reflect the payload percent-encoded with `+`
+    # spaces (Juice Shop "Unexpected path"). unquote_plus must catch it.
+    assert det.scan(ep(url + "/union-reflect-encoded?id=x")) == []
 
 
 def test_sql_error_in_signature():

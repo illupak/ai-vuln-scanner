@@ -23,7 +23,7 @@ relying on response timing.
 """
 from __future__ import annotations
 
-from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote_plus, urlencode, urlparse, urlunparse
 
 from src.detectors.base import Detector, SQLI, build_session
 from src.detectors.registry import register
@@ -178,8 +178,8 @@ class SqliDetector(Detector):
                 # URL-decoded body too: router/error pages (e.g. Juice
                 # Shop's "Unexpected path" catch-all) reflect the query
                 # string percent-encoded, which would otherwise dodge
-                # the guard.
-                decoded = unquote(resp.text)
+                # the guard. unquote_plus handles both %20 and + encodings.
+                decoded = unquote_plus(resp.text)
                 if "UNION SELECT" in decoded.upper():
                     return None
                 if str(token) in resp.text:

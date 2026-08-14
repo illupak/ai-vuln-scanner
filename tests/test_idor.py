@@ -40,8 +40,21 @@ class IdorHandler(BaseHTTPRequestHandler):
                 self._send(RESOURCES[uid])
             elif uid == "999":
                 self._send("", 404)  # not found
+            elif uid == "9999":
+                # Another valid object — no authz check, classic IDOR.
+                self._send("Name: Zed. Email: zed@example.com")
             else:
                 self._send("Forbidden", 403)
+        elif parts.path == "/ignores-id":
+            # App ignores the id param entirely — identical body for any
+            # value. This must NOT be flagged (param-tolerant route, not IDOR).
+            self._send("List: [1, 2, 3]", 200)
+        elif parts.path == "/dynamic-id":
+            # Dynamic endpoint: every request returns a fresh body (captcha /
+            # CSRF-token style). Id "differences" are pure randomness — the
+            # stability check must reject it.
+            self._counter = getattr(self, "_counter", 0) + 1
+            self._send(f"{{'nonce': {self._counter}, 'data': 'x'}}", 200)
         else:
             self._send("", 404)
 
@@ -66,7 +79,22 @@ def test_idor_detects_no_authz_on_user_id(server_url):
     f = findings[0]
     assert f.category == "idor"
     assert f.param == "id"
-    assert "1" in str(f.raw.get("tested_id"))
+    assert f.raw.get("low_id") == "1"
+    assert f.raw.get("high_id") == "9999"  # different object, no authz
+
+
+def test_idor_skips_param_ignoring_route(server_url):
+    # /ignores-id returns the same body for every id value — the parameter
+    # has no effect, so this is a param-tolerant route, NOT an IDOR.
+    det = IdorDetector(Settings(request_delay=0.0))
+    assert det.scan(ep(server_url + "/ignores-id?id=1")) == []
+
+
+def test_idor_skips_dynamic_endpoint(server_url):
+    # /dynamic-id returns a fresh body on every request regardless of the id
+    # (captcha/CSRF style) — the stability check must reject it.
+    det = IdorDetector(Settings(request_delay=0.0))
+    assert det.scan(ep(server_url + "/dynamic-id?id=1")) == []
 
 
 def test_idor_skips_403_response(server_url):
