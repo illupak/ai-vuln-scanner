@@ -102,4 +102,8 @@ class TestDetectorBase:
         assert set(ALL_CATEGORIES) == {
             "xss", "sqli", "idor", "ssrf",
             "misconfig", "sensitive", "crypto", "auth", "outdated",
+            # Session 16 expansion.
+            "anti_automation", "auth_broken", "data_exposure", "redirect",
+            "bac", "component", "xxe", "input_validation", "deserialization",
+            "obscurity", "observability", "stored_xss",
         }

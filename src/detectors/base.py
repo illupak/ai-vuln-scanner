@@ -6,7 +6,13 @@ from abc import ABC, abstractmethod
 import requests
 
 from src.config import Settings, load_settings
-from src.http_client import Response, build_session, grab
+from src.http_client import (
+    Response,
+    build_session,
+    grab,
+    post_json,
+    probe_method,
+)
 from src.models import Endpoint
 from src.vuln_models import Finding
 
@@ -20,7 +26,24 @@ SENSITIVE = "sensitive"
 CRYPTO = "crypto"
 AUTH = "auth"
 OUTDATED = "outdated"
-ALL_CATEGORIES = (XSS, SQLI, IDOR, SSRF, MISCONFIG, SENSITIVE, CRYPTO, AUTH, OUTDATED)
+# Session 16: broader OWASP/ASVS-aligned coverage.
+ANTIAUTOMATION = "anti_automation"
+AUTH_BROKEN = "auth_broken"
+DATA_EXPOSURE = "data_exposure"
+REDIRECT = "redirect"
+BAC = "bac"
+COMPONENT = "component"
+XXE = "xxe"
+INPUT_VALIDATION = "input_validation"
+DESERIALIZATION = "deserialization"
+OBSCURITY = "obscurity"
+OBSERVABILITY = "observability"
+STORED_XSS = "stored_xss"
+ALL_CATEGORIES = (
+    XSS, SQLI, IDOR, SSRF, MISCONFIG, SENSITIVE, CRYPTO, AUTH, OUTDATED,
+    ANTIAUTOMATION, AUTH_BROKEN, DATA_EXPOSURE, REDIRECT, BAC, COMPONENT, XXE,
+    INPUT_VALIDATION, DESERIALIZATION, OBSCURITY, OBSERVABILITY, STORED_XSS,
+)
 
 
 class Detector(ABC):
@@ -52,6 +75,31 @@ class Detector(ABC):
         """
         try:
             return grab(url, session=self.session, settings=self.settings, **kwargs)
+        except requests.RequestException:
+            return None
+
+    def post(self, url: str, **kwargs) -> Response | None:
+        """POST a JSON body (or arbitrary data) via the shared client.
+
+        Pass-through kwargs are forwarded to post_json(); callers can pass
+        json_body=... or data=... (with headers={'Content-Type': ...} for raw
+        XML payloads). Returns None on network failure.
+        """
+        try:
+            return post_json(url, session=self.session, settings=self.settings,
+                             **kwargs)
+        except requests.RequestException:
+            return None
+
+    def probe(self, url: str, method: str, **kwargs) -> Response | None:
+        """Issue a single non-GET request (TRACE/OPTIONS/PUT/HEAD/...).
+
+        Pass-through kwargs are forwarded to probe_method(). Returns None on
+        network failure or unsupported method.
+        """
+        try:
+            return probe_method(url, method, session=self.session,
+                                settings=self.settings, **kwargs)
         except requests.RequestException:
             return None
 

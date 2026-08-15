@@ -18,6 +18,18 @@ from src.detectors import crypto  # noqa: E402,F401
 from src.detectors import auth  # noqa: E402,F401
 from src.detectors import outdated  # noqa: E402,F401
 from src.detectors import path  # noqa: E402,F401
+from src.detectors import anti_automation  # noqa: E402,F401
+from src.detectors import auth_broken  # noqa: E402,F401
+from src.detectors import data_exposure  # noqa: E402,F401
+from src.detectors import redirect  # noqa: E402,F401
+from src.detectors import bac  # noqa: E402,F401
+from src.detectors import component  # noqa: E402,F401
+from src.detectors import xxe  # noqa: E402,F401
+from src.detectors import input_validation  # noqa: E402,F401
+from src.detectors import deserialization  # noqa: E402,F401
+from src.detectors import obscurity  # noqa: E402,F401
+from src.detectors import observability  # noqa: E402,F401
+from src.detectors import stored_xss  # noqa: E402,F401
 
 __all__ = [
     "Detector",
@@ -35,4 +47,16 @@ __all__ = [
     "auth",
     "outdated",
     "path",
+    "anti_automation",
+    "auth_broken",
+    "data_exposure",
+    "redirect",
+    "bac",
+    "component",
+    "xxe",
+    "input_validation",
+    "deserialization",
+    "obscurity",
+    "observability",
+    "stored_xss",
 ]

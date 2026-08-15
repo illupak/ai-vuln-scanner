@@ -155,6 +155,73 @@ def grab(
     return Response.from_requests(response)
 
 
+def post_json(
+    url: str,
+    json_body: dict | None = None,
+    *,
+    session: requests.Session | None = None,
+    settings: Settings | None = None,
+    raise_for_status: bool = True,
+    limiter: RateLimiter | None = None,
+    **kwargs,
+) -> Response:
+    """POST a JSON body (or arbitrary `data`) and return a normalized Response.
+
+    Used by detectors that need to talk to login / register / API endpoints.
+    Same stealth + limiter semantics as `grab()`.
+    """
+    settings = settings or load_settings()
+    session = session or build_session(settings)
+    kwargs.setdefault("timeout", settings.http_timeout)
+    if limiter is not None:
+        limiter.acquire(host_of(url))
+    headers = dict(kwargs.get("headers") or {})
+    if "User-Agent" not in headers and settings.stealth_user_agents:
+        headers["User-Agent"] = pick_user_agent(settings)
+    if json_body is not None and "json" not in kwargs:
+        kwargs["json"] = json_body
+    if headers:
+        kwargs["headers"] = headers
+    response = session.post(url, **kwargs)
+    if raise_for_status:
+        response.raise_for_status()
+    return Response.from_requests(response)
+
+
+def probe_method(
+    url: str,
+    method: str,
+    *,
+    session: requests.Session | None = None,
+    settings: Settings | None = None,
+    limiter: RateLimiter | None = None,
+    **kwargs,
+) -> Response | None:
+    """Issue a single non-GET request (HEAD/POST/PUT/PATCH/DELETE/TRACE/OPTIONS).
+
+    Returns None if the method is unknown / unsupported by the client.
+    Used by detectors that need to check enabled HTTP methods.
+    """
+    method = (method or "").upper()
+    if method not in ("HEAD", "POST", "PUT", "PATCH", "DELETE", "TRACE", "OPTIONS"):
+        return None
+    settings = settings or load_settings()
+    session = session or build_session(settings)
+    kwargs.setdefault("timeout", settings.http_timeout)
+    if limiter is not None:
+        limiter.acquire(host_of(url))
+    headers = dict(kwargs.get("headers") or {})
+    if "User-Agent" not in headers and settings.stealth_user_agents:
+        headers["User-Agent"] = pick_user_agent(settings)
+    if headers:
+        kwargs["headers"] = headers
+    try:
+        response = session.request(method, url, **kwargs)
+    except requests.RequestException:
+        return None
+    return Response.from_requests(response)
+
+
 def get_with_delay(
     url: str,
     session: requests.Session | None = None,

@@ -73,6 +73,19 @@ CATEGORY_TO_OWASP: dict[str, str] = {
     "crypto": "A02",
     "auth": "A07",
     "outdated": "A06",
+    # Session 16 expansion.
+    "anti_automation": "A04",  # OWASP API4 / WSTG: missing rate-limit / captcha
+    "auth_broken": "A07",       # Weak password / default creds / JWT none
+    "data_exposure": "A02",     # Sensitive Data Exposure (legacy A02)
+    "redirect": "A01",          # Unvalidated Redirects -> Broken Access Control
+    "bac": "A01",              # Broken Access Control (admin endpoints / method-override)
+    "component": "A06",         # Vulnerable & Outdated Components
+    "xxe": "A03",               # XML External Entity -> Injection
+    "input_validation": "A03",  # Improper Input Validation -> Injection family
+    "deserialization": "A08",   # Software & Data Integrity Failures
+    "obscurity": "A05",         # Security through Obscurity -> Misconfig
+    "observability": "A09",     # Security Logging & Monitoring Failures
+    "stored_xss": "A03",      # Stored XSS — Injection
 }
 
 # Categories that have an automated detector in this tool.

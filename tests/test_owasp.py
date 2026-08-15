@@ -77,6 +77,7 @@ def test_coverage_summary_counts_and_automation():
     assert rows["A03"]["categories"] == ["sqli"]
     assert rows["A05"]["finding_count"] == 1
     assert rows["A01"]["finding_count"] == 0
-    assert rows["A04"]["automated"] is False  # manual-review category
+    # Session 16: A04 (anti_automation) is now automated.
+    assert rows["A04"]["automated"] is True
     # Unknown category is not counted anywhere
     assert sum(r["finding_count"] for r in coverage_summary(findings)) == 3

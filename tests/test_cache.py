@@ -48,6 +48,17 @@ def fake_http(monkeypatch):
         raise requests.ConnectionError("offline fake_http fixture")
 
     monkeypatch.setattr("src.detectors.base.grab", _offline_grab)
+
+    # Session-16 detectors POST / probe via base.post() / base.probe();
+    # keep those offline as well.
+    def _offline_post(url, **kwargs):
+        raise requests.ConnectionError("offline fake_http fixture")
+
+    def _offline_probe(url, method, **kwargs):
+        raise requests.ConnectionError("offline fake_http fixture")
+
+    monkeypatch.setattr("src.detectors.base.post_json", _offline_post)
+    monkeypatch.setattr("src.detectors.base.probe_method", _offline_probe)
     yield
 
 

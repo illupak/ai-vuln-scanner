@@ -20,7 +20,19 @@ CATEGORY_BASE: dict[str, float] = {
     "sqli": 9.0,   # direct data exfil / RCE potential
     "ssrf": 7.5,   # internal network access + cloud-metadata risk
     "idor": 6.5,   # horizontal/vertical authz bypass
+    "xxe": 7.5,    # file read / SSRF via XML
+    "deserialization": 8.5,  # RCE / object-graph attacks
     "xss": 6.0,     # reflected/stored XSS — session theft
+    "auth_broken": 7.0,  # credential compromise / bypass
+    "anti_automation": 5.0,  # brute-force / scraping enabled
+    "data_exposure": 6.0,  # PII / secrets in plaintext
+    "input_validation": 5.5,  # business-logic abuse / DoS
+    "bac": 7.0,           # admin endpoints without auth, method-override bypass
+    "stored_xss": 7.5,      # stored XSS — every visitor of the page is hit
+    "redirect": 4.5,  # open redirect — phishing pivot
+    "component": 5.0,  # known-CVE surface — depends on which CVE
+    "obscurity": 3.5,  # weak defense-in-depth
+    "observability": 4.0,  # poor logging — incident blindness
     "crypto": 6.0,  # cleartext transport / missing Secure — data exposure
     "auth": 5.5,    # weak session cookie flags — session hijacking
     "misconfig": 4.5,  # missing security headers — defense weakening
