@@ -86,6 +86,13 @@ def get_provider(settings: Settings, name: str | None = None) -> AIProvider | No
 
         return AnthropicProvider(settings)
 
+    if provider_name == "deepseek":
+        if not settings.deepseek_api_key:
+            return None
+        from src.ai_providers.deepseek_provider import DeepSeekProvider
+
+        return DeepSeekProvider(settings)
+
     if provider_name == "ollama":
         # Local provider — no API key required.
         from src.ai_providers.ollama_provider import OllamaProvider
@@ -97,5 +104,5 @@ def get_provider(settings: Settings, name: str | None = None) -> AIProvider | No
         extras = f" (plugins: {', '.join(registered_providers())})"
     raise ProviderError(
         f"Unknown AI provider '{provider_name}'. "
-        f"Choose one of: openai, anthropic, ollama, none{extras}"
+        f"Choose one of: openai, anthropic, deepseek, ollama, none{extras}"
     )
