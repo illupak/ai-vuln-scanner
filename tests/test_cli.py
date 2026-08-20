@@ -483,3 +483,57 @@ def test_verbose_flag_sets_logging(authorized, fake_http, tmp_path, capsys):
     # DEBUG-level message from our logger proves logging is configured.
     # (caplog would be cleaner, but caplog is per-test and we just need to
     # verify the flag doesn't crash.)
+
+
+# ---------------------------------------------------------------------------
+# Authenticated scanning: --cookie / --bearer / --auth-header reach settings
+# ---------------------------------------------------------------------------
+
+
+def test_scan_auth_flags_reach_settings(authorized, fake_http, monkeypatch, tmp_path):
+    from src.pipeline import run_full_scan as real_run_full_scan
+
+    captured: dict = {}
+
+    def spy(target, **kwargs):
+        captured["settings"] = kwargs["settings"]
+        return real_run_full_scan(target, **kwargs)
+
+    monkeypatch.setattr(cli, "run_full_scan", spy)
+    rc = cli.main([
+        "scan", "http://target.test/",
+        "--output-dir", str(tmp_path),
+        "--no-ai",
+        "--cookie", "session=abc",
+        "--bearer", "tok123",
+        "--auth-header", "X-Api-Key: 9876",
+    ])
+    assert rc == 0
+    s = captured["settings"]
+    assert s.auth_cookie == "session=abc"
+    assert s.auth_bearer == "tok123"
+    assert s.auth_header == "X-Api-Key: 9876"
+
+
+def test_crawl_auth_flags_reach_settings(authorized, fake_http, monkeypatch, tmp_path):
+    from src.pipeline import run_crawl_stage as real_run_crawl_stage
+
+    captured: dict = {}
+
+    def spy(target, settings, *args, **kwargs):
+        captured["settings"] = settings
+        return real_run_crawl_stage(target, settings, *args, **kwargs)
+
+    monkeypatch.setattr(cli, "run_crawl_stage", spy)
+    rc = cli.main([
+        "crawl", "http://target.test/",
+        "--output-dir", str(tmp_path),
+        "--cookie", "sess=1",
+        "--bearer", "bt2",
+        "--auth-header", "X-Test: 1",
+    ])
+    assert rc == 0
+    s = captured["settings"]
+    assert s.auth_cookie == "sess=1"
+    assert s.auth_bearer == "bt2"
+    assert s.auth_header == "X-Test: 1"

@@ -20,7 +20,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.http_client import grab
+from src.config import Settings
+from src.http_client import auth_request_headers, grab
 
 DEFAULT_MATCH_STATUS = "200-399"
 
@@ -91,6 +92,23 @@ def _target_with_marker(url: str) -> str:
     if "FUZZ" in url:
         return url
     return url.rstrip("/") + "/FUZZ"
+
+
+def auth_extra_args(settings: Settings | None = None) -> list[str]:
+    """Flatten configured auth credentials into ffuf ``-H`` flag pairs.
+
+    Returns ``[]`` when no auth is configured. Callers pass the result as
+    ``FfufOptions.extra_args`` so ffuf discovery sends the same cookie /
+    bearer / custom header as every other request path — post-auth routes
+    (BAC / IDOR / data exposure) only show up if the bruteforce is
+    authenticated too.
+
+    Example: ["-H", "Cookie: session=abc", "-H", "Authorization: Bearer tok"]
+    """
+    pairs: list[str] = []
+    for name, value in auth_request_headers(settings).items():
+        pairs += ["-H", f"{name}: {value}"]
+    return pairs
 
 
 def probe_wildcard_signature(url: str, timeout: int = 8) -> tuple[int, int] | None:

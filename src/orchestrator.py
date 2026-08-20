@@ -7,7 +7,7 @@ from pathlib import Path
 
 from src.config import Settings
 from src.crawler import Crawler, CrawlConfig
-from src.ffuf_runner import run_ffuf, FfufOptions, hits_to_urls, resolve_wordlist
+from src.ffuf_runner import run_ffuf, FfufOptions, hits_to_urls, resolve_wordlist, auth_extra_args
 from src.http_client import default_limiter
 from src.models import Endpoint, DiscoverySource
 from src.rate_limit import RateLimiter
@@ -76,6 +76,9 @@ class CrawlOrchestrator:
                             threads=self.settings.ffuf_threads,
                             delay_ms=self.settings.ffuf_delay_ms,
                             wildcard_filter=self.settings.ffuf_wildcard_filter,
+                            # Authenticated scans: send cookie/bearer/custom
+                            # header on discovery too ([] when no auth set).
+                            extra_args=auth_extra_args(self.settings),
                         ),
                     )
                     for h in hits:

@@ -15,6 +15,9 @@ def test_defaults_without_env():
     assert s.max_detect_endpoints == 0
     assert s.ffuf_wildcard_filter is True
     assert s.sqli_time_threshold == 2.0
+    assert s.auth_cookie == ""
+    assert s.auth_bearer == ""
+    assert s.auth_header == ""
 
 
 def test_reads_load_control_env():
@@ -37,6 +40,19 @@ def test_reads_sqli_time_threshold_env():
     s = load_settings({"SQLI_TIME_THRESHOLD": "0.75"})
     assert s.sqli_time_threshold == 0.75
     assert load_settings({}).sqli_time_threshold == 2.0
+
+
+def test_reads_auth_env():
+    s = load_settings(
+        {
+            "AUTH_COOKIE": "session=abc; theme=dark",
+            "AUTH_BEARER": "tok123",
+            "AUTH_HEADER": "X-Api-Key: 9876",
+        }
+    )
+    assert s.auth_cookie == "session=abc; theme=dark"
+    assert s.auth_bearer == "tok123"
+    assert s.auth_header == "X-Api-Key: 9876"
 
 
 def test_reads_provider_and_keys():

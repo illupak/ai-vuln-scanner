@@ -8,6 +8,7 @@ from src.ffuf_runner import (
     FfufError,
     FfufHit,
     FfufOptions,
+    auth_extra_args,
     filter_wildcard_hits,
     collect_wildcard_signatures,
     hits_to_urls,
@@ -346,3 +347,58 @@ def test_run_ffuf_wildcard_filter_drops_shell_hits(monkeypatch, tmp_path, spa_se
         options=FfufOptions(wildcard_filter=True),
     )
     assert [h.fuzz_value for h in hits] == ["api"]
+
+
+# --- Authenticated discovery (auth_extra_args -> -H flags) ---
+
+
+def test_auth_extra_args_builds_dash_h_pairs():
+    from src.config import Settings
+
+    args = auth_extra_args(
+        Settings(
+            auth_cookie="session=abc",
+            auth_bearer="tok123",
+            auth_header="X-Api-Key: 9876",
+        )
+    )
+    assert args == [
+        "-H", "Cookie: session=abc",
+        "-H", "Authorization: Bearer tok123",
+        "-H", "X-Api-Key: 9876",
+    ]
+
+
+def test_auth_extra_args_empty_without_auth():
+    from src.config import Settings
+
+    assert auth_extra_args(Settings()) == []
+
+
+def test_run_ffuf_passes_auth_headers(monkeypatch, tmp_path):
+    from src.config import Settings
+
+    seen: dict = {}
+
+    def fake_run(cmd, capture_output, text, timeout, check):  # noqa: ARG001
+        seen["cmd"] = cmd
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as f:
+            json.dump({"results": []}, f)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    wl = tmp_path / "wl.txt"
+    wl.write_text("a\n")
+    run_ffuf(
+        "http://target.test/",
+        wl,
+        options=FfufOptions(
+            extra_args=auth_extra_args(
+                Settings(auth_cookie="session=abc", auth_bearer="tok123")
+            )
+        ),
+    )
+    cmd = seen["cmd"]
+    i = cmd.index("-H")
+    assert cmd[i + 1] == "Cookie: session=abc"
+    assert cmd[i + 3] == "Authorization: Bearer tok123"

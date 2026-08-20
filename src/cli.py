@@ -117,6 +117,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="path prefix to allow (repeatable); other paths are skipped",
     )
     scan.add_argument(
+        "--cookie", default=None,
+        help="raw Cookie header value for authenticated scans, e.g. "
+             "'session=abc123; theme=dark'. Sent on every request "
+             "(crawl, probes, ffuf discovery). Also: AUTH_COOKIE env.",
+    )
+    scan.add_argument(
+        "--bearer", default=None,
+        help="bearer token for authenticated scans -> "
+             "'Authorization: Bearer <token>'. Also: AUTH_BEARER env.",
+    )
+    scan.add_argument(
+        "--auth-header", default=None,
+        help="arbitrary request header for authenticated scans, e.g. "
+             "'X-Api-Key: 1234' (one flag per header). Also: AUTH_HEADER env.",
+    )
+    scan.add_argument(
         "--plugins-dir", default=None,
         help="directory of *.py detector/provider plugins to load",
     )
@@ -218,6 +234,21 @@ def _build_parser() -> argparse.ArgumentParser:
         "--scope-paths", action="append", default=[],
         help="path prefix to allow (repeatable); other paths are skipped",
     )
+    crawl.add_argument(
+        "--cookie", default=None,
+        help="raw Cookie header value for authenticated scans, e.g. "
+             "'session=abc123; theme=dark'. Also: AUTH_COOKIE env.",
+    )
+    crawl.add_argument(
+        "--bearer", default=None,
+        help="bearer token for authenticated scans -> "
+             "'Authorization: Bearer <token>'. Also: AUTH_BEARER env.",
+    )
+    crawl.add_argument(
+        "--auth-header", default=None,
+        help="arbitrary request header for authenticated scans, e.g. "
+             "'X-Api-Key: 1234'. Also: AUTH_HEADER env.",
+    )
 
     return p
 
@@ -244,6 +275,16 @@ def _wants_confirm(args: argparse.Namespace) -> bool:
     return bool(getattr(args, "ask", False))
 
 
+def _apply_auth_args(settings: Settings, args: argparse.Namespace) -> None:
+    """Copy the optional --cookie/--bearer/--auth-header flags onto settings."""
+    if getattr(args, "cookie", None):
+        settings.auth_cookie = args.cookie
+    if getattr(args, "bearer", None):
+        settings.auth_bearer = args.bearer
+    if getattr(args, "auth_header", None):
+        settings.auth_header = args.auth_header
+
+
 def _run_scan(args: argparse.Namespace) -> int:
     settings = load_settings()
     if getattr(args, "log_level", None):
@@ -263,6 +304,7 @@ def _run_scan(args: argparse.Namespace) -> int:
         settings.max_detect_endpoints = args.max_endpoints
     if getattr(args, "no_wildcard_filter", False):
         settings.ffuf_wildcard_filter = False
+    _apply_auth_args(settings, args)
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
 
@@ -402,6 +444,7 @@ def _run_crawl(args: argparse.Namespace) -> int:
         settings.ffuf_threads = args.ffuf_threads
     if getattr(args, "no_wildcard_filter", False):
         settings.ffuf_wildcard_filter = False
+    _apply_auth_args(settings, args)
     _configure_logging(settings, args.verbose)
     target = parse_and_normalize(args.url)
     if _wants_confirm(args) and not confirm_authorization(target):

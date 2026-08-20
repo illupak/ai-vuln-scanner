@@ -92,6 +92,15 @@ class Settings:
     # lower it for fast local targets. Env: SQLI_TIME_THRESHOLD.
     sqli_time_threshold: float = 2.0
 
+    # Authenticated scanning (all optional). Credentials are injected into
+    # EVERY request path (crawl, detection probes, ffuf discovery) so
+    # post-auth routes (BAC / IDOR / data exposure) become visible.
+    # Prefer env vars over CLI flags so tokens never appear in shell
+    # history: AUTH_COOKIE / AUTH_BEARER / AUTH_HEADER.
+    auth_cookie: str = ""      # raw Cookie header value, e.g. "session=abc; theme=dark"
+    auth_bearer: str = ""      # bearer token -> "Authorization: Bearer <token>"
+    auth_header: str = ""      # arbitrary "Name: value" request header, e.g. "X-Api-Key: 1234"
+
     _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
     def __post_init__(self) -> None:
@@ -163,6 +172,9 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         max_detect_endpoints=int(_get(e, "MAX_DETECT_ENDPOINTS", "0")),
         ffuf_wildcard_filter=b("FFUF_WILDCARD_FILTER", True),
         sqli_time_threshold=f("SQLI_TIME_THRESHOLD", 2.0),
+        auth_cookie=_get(e, "AUTH_COOKIE", ""),
+        auth_bearer=_get(e, "AUTH_BEARER", ""),
+        auth_header=_get(e, "AUTH_HEADER", ""),
     )
     # FFUF_WORDLISTS (comma-separated) overrides the bundled discovery set.
     raw_wls = e.get("FFUF_WORDLISTS")

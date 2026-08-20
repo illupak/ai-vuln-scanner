@@ -107,6 +107,11 @@ def build_session(settings: Settings | None = None,
     session.headers.update(
         {"User-Agent": DEFAULT_USER_AGENT, "Accept": "*/*", "Accept-Language": "en"}
     )
+    # Authenticated scanning: cookie / bearer / custom header are attached
+    # at the SESSION level so every request path (crawl, probes, wildcard
+    # signatures) inherits them. Detector probes that merge their own
+    # headers on top can still override on name collision.
+    session.headers.update(auth_request_headers(settings))
     session.verify = settings.http_verify_tls
     if settings.http_proxy:
         session.proxies = {"http": settings.http_proxy, "https": settings.http_proxy}
@@ -115,6 +120,26 @@ def build_session(settings: Settings | None = None,
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     return session
+
+
+def auth_request_headers(settings: Settings | None = None) -> dict[str, str]:
+    """Return the headers that authenticate the scan session.
+
+    Empty dict when no auth is configured. Shared by build_session() (which
+    applies them to every request) and by the ffuf runner (which flattens
+    them into ``-H`` flags) so the same credentials reach every request path.
+    """
+    settings = settings or load_settings()
+    headers: dict[str, str] = {}
+    if settings.auth_cookie:
+        headers["Cookie"] = settings.auth_cookie
+    if settings.auth_bearer:
+        headers["Authorization"] = f"Bearer {settings.auth_bearer}"
+    if settings.auth_header:
+        name, sep, value = settings.auth_header.partition(":")
+        if sep and name.strip():
+            headers[name.strip()] = value.strip()
+    return headers
 
 
 def pick_user_agent(settings: Settings | None = None) -> str:
