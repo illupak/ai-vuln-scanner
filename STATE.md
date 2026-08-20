@@ -1,6 +1,6 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: Session 16 (14-vuln expansion + FP-averse live proof) COMPLETE. HEAD TBD (commit after this edit). Full suite: 395 passing on final tree.
+## Status: Session 16 (14-vuln expansion + FP-averse live proof) COMPLETE. HEAD `64f9386`. Full suite: 395 passing on final tree. Post-reboot re-scan (v10, /tmp/juice-v10) reproduced the exact 63-finding/zero-FP result — live proof is reproducible from the committed tree.
 
 ## What S16 did (cover the user's expanded vuln list — BAC, anti-automation, broken auth, XSS, crypto, input validation, deserialization, misconfig, obscurity, data exposure, redirects, vulnerable components, XXE, observability)
 User directive: "There are Broken Access Control, Broken Anti-Automation, Broken
