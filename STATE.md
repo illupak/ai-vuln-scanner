@@ -1,6 +1,45 @@
 # AI-Powered Pentest Tool — State Handoff
 
-## Status: S16 (14-vuln expansion + FP-averse live proof) COMPLETE — post-reboot re-scan (v10, /tmp/juice-v10) reproduced the exact 63-finding/zero-FP result. DeepSeek provider added (HEAD `18f5629`): AI_PROVIDER=deepseek + DEEPSEEK_API_KEY, OpenAI-compatible via https://api.deepseek.com, model deepseek-chat (deepseek-reasoner OK, auto-fallback without response_format). SQLi detector upgraded (HEAD `f34fa0c`): boolean-blind (TRUE/FALSE predicate differential + endpoint-stability re-fetch) and time-based blind (engine sleep probes: MySQL SLEEP / pg_sleep / MSSQL WAITFOR; differential vs non-sleeping control + cold-cache confirmation request; threshold `SQLI_TIME_THRESHOLD`, default 2.0s; Response now carries `elapsed`). Full suite: 413 passing (~100s).
+## Status: S18 (authenticated scanning) COMPLETE — HEAD `a2e4e31`. New `--cookie` / `--bearer` / `--auth-header` flags on `scan` and `crawl` (plus `AUTH_COOKIE` / `AUTH_BEARER` / `AUTH_HEADER` env — env preferred over CLI so tokens never hit shell history). Credentials are attached at the SESSION level in `build_session()` (crawl, detector probes, wildcard signatures all inherit) and flattened into ffuf `-H` flags via `auth_extra_args()` → `FfufOptions.extra_args`, so content discovery is authenticated too — post-auth routes (BAC/IDOR/data exposure) finally visible. Full suite: 425 passing (~123s). Previous: S17 blind-SQLi `f34fa0c` (413 passing); S16 63-finding/0-FP live proof + DeepSeek provider `18f5629`.
+
+## What S18 did (authenticated scanning — the biggest remaining real-world gap)
+User chose "A: Authenticated scanning (--cookie / --bearer / login flow)" from the
+improvement menu. Before S18 the tool had ZERO auth support: every request was
+anonymous, so post-auth surface (Juice Shop `/profile`, `/basket`,
+`/api/BasketItems`, `/rest/deluxe-membership`, order history, admin routes behind
+login) was invisible — BAC/IDOR/data-exposure detectors could never see them.
+- **Single chokepoint, one helper**: `src/http_client.py` `build_session()` builds
+  the one session every request path uses. New `auth_request_headers(settings)`
+  returns `{"Cookie": ..., "Authorization": "Bearer ...", "<custom>": ...}` (empty
+  dict when no auth configured) and `build_session()` merges it at session level —
+  crawl, detector probes, and the ffuf wildcard probe inherit credentials with zero
+  per-callsite changes. Detector probes that merge their own headers can still
+  override on name collision.
+- **ffuf discovery authenticated too**: `src/ffuf_runner.py` `auth_extra_args()`
+  flattens the same headers into `["-H", "Cookie: ...", "-H", "Authorization: ..."]`;
+  `src/orchestrator.py` passes it as `FfufOptions.extra_args` (already a passthrough
+  for arbitrary `-H` args). Without this, bruteforce discovery would find only the
+  anonymous shell and miss auth-gated endpoints.
+- **Settings + env**: `Settings.auth_cookie/auth_bearer/auth_header` (all default
+  `""`), parsed from `AUTH_COOKIE`/`AUTH_BEARER`/`AUTH_HEADER` in `load_settings()`.
+  `--auth-header` accepts any `"Name: value"` (malformed entries without a colon are
+  ignored, not errored).
+- **CLI**: `--cookie <raw Cookie value>` (e.g. `'session=abc123; theme=dark'`),
+  `--bearer <token>` → `Authorization: Bearer <token>`, `--auth-header 'X-Api-Key: 1234'`
+  on both `scan` and `crawl`, wired through `_apply_auth_args()`.
+- **Security notes**: env vars are preferred over CLI flags (shell history);
+  credentials never appear in findings/reports (request headers aren't stored);
+  the audit log and ffuf error paths don't echo headers.
+- **Tests (+12 → 425)**: config env parsing + defaults; `auth_request_headers()`
+  build/empty/malformed edge cases; `build_session()` header injection (and absence
+  without auth); `grab()` end-to-end against a new `/echo` fixture route that
+  reflects Cookie/Authorization/X-Api-Key; ffuf `-H` pair construction + full
+  `run_ffuf` command contains the pairs; scan/crawl `--*` flags reach `Settings`
+  (spies around the real `run_full_scan`/`run_crawl_stage`).
+- **Usage**:
+  `python3 -m src.cli scan http://target --cookie 'session=abc' --use-ffuf ...`
+  or `AUTH_BEARER=... python3 -m src.cli scan http://target ...`
+  Cookie for a target: log in as the user, copy the `Cookie` header value.
 
 ## What S16 did (cover the user's expanded vuln list — BAC, anti-automation, broken auth, XSS, crypto, input validation, deserialization, misconfig, obscurity, data exposure, redirects, vulnerable components, XXE, observability)
 User directive: "There are Broken Access Control, Broken Anti-Automation, Broken
@@ -270,9 +309,10 @@ Tune delay/threads down for fragile targets; `--max-endpoints` bounds detection 
 - `scan <url> [--stage full|crawl|detect|report] [--output-dir D] [--no-pdf] [--no-ai]
    [--use-ffuf] [--wordlist W] [--scope-allow H] [--scope-deny RX] [--scope-paths P]
    [--plugins-dir D] [--offline] [--no-cache] [--cache-dir D]
-   [--log-level L] [--log-file F] [--audit-log F] [--json-logs]`
+   [--log-level L] [--log-file F] [--audit-log F] [--json-logs]
+   [--cookie C] [--bearer T] [--auth-header 'Name: value']` (S18: authenticated scans)
 - `report <findings.json> [--target URL] [--output-dir D] [--no-pdf] [--no-ai]`
-- `crawl <url> [--output-dir D] [--use-ffuf] [--wordlist W] [--scope-*]`
+- `crawl <url> [--output-dir D] [--use-ffuf] [--wordlist W] [--scope-*] [--cookie C] [--bearer T] [--auth-header H]`
 - (built-in security) ownership confirmation prompt before every scan
 
 ## Key design decisions (S6)
