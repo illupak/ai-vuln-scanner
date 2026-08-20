@@ -18,5 +18,8 @@ output/
 # OS
 .DS_Store
 
-# Hermes plans
-.hermes/.obsidian/
+# Editor
+.obsidian/
+
+# Hermes agent session/plan files
+.hermes/
