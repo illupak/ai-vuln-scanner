@@ -1,6 +1,6 @@
-r"""SQL injection detector (error-based + UNION-based).
+r"""SQL injection detector (error-based + UNION-based + boolean/time blind).
 
-Error-based strategy (safe, non-destructive, no time/boolean tricks):
+Error-based strategy (safe, non-destructive):
   1. For every candidate parameter, send a normal request (baseline).
   2. Inject a single quote (`'`) into that parameter and a few engine-
      specific syntax-breakers (e.g. `\\` for MySQL, `'` for Postgres/SQLite,
@@ -18,8 +18,29 @@ UNION-based strategy (catches apps that sanitise/hide DB errors):
      the parameter is UNION-injectable — regardless of whether the app
      ever leaks a raw DB error string. This is read-only and non-destructive.
 
-Both strategies avoid destructive writes (`'; DROP TABLE`) and avoid
-relying on response timing.
+Boolean-blind strategy (differential, catches filters that return a
+uniform error page for ANY injection):
+  1. Baseline the parameter, then re-fetch the baseline once: if the
+     endpoint body is unstable (captcha/timestamps), skip it.
+  2. Inject a TRUE predicate (``' AND '1'='1``) and a FALSE predicate
+     (``' AND '1'='2``). If TRUE ≈ baseline but FALSE clearly differs
+     (status or body size), the query result is being filtered by our
+     injected predicate — boolean-blind injection.
+
+Time-based strategy (catches fully blind sinks that absorb both TRUE
+and FALSE identically — the query result never affects the response):
+  1. Measure a non-sleeping control injection (``' OR 1=1--``) on the
+     parameter.
+  2. Inject engine sleep functions (``SLEEP(5)`` / ``pg_sleep(5)`` /
+     ``WAITFOR DELAY '0:0:5'``) behind each syntax breaker.
+  3. A probe is flagged only if it takes at least
+     ``settings.sqli_time_threshold`` seconds LONGER than the control
+     (network jitter / server load is the alternative explanation) AND a
+     repeat of the same probe is also slow (cold-cache first-hit guard).
+
+All strategies avoid destructive writes (`'; DROP TABLE`) and keep
+request counts bounded; time-based runs last because it is the only
+technique that deliberately waits.
 """
 from __future__ import annotations
 
@@ -46,6 +67,26 @@ UNION_MAX_COLUMNS = 20
 # SQL syntax breakers tried to close the surrounding query before UNION.
 # Ordered: bare quote first (most common), then parenthesised variants.
 UNION_BREAKERS: tuple[str, ...] = ("'", "')", "'))", '")')
+
+# How long the injected sleep function sleeps (seconds). Long enough to
+# be unambiguous on noisy networks, short enough to not hog the target.
+SLEEP_SECONDS = 5
+# Time-based blind payload templates, one per common engine. The `{n}`
+# literal is substituted at probe time. SQLite has no sleep function, so
+# it is absent (boolean-blind still applies there).
+SLEEP_PROBES: tuple[tuple[str, str], ...] = (
+    ("SLEEP({n})", "mysql"),
+    ("pg_sleep({n})", "postgres"),
+    ("WAITFOR DELAY '0:0:{n}'", "mssql"),
+)
+# Boolean-blind differential pairs: (TRUE predicate, FALSE predicate).
+# The first two assume string context (the breaker quote closes the
+# surrounding literal); the numeric pair works for numeric columns.
+BOOLEAN_PAIRS: tuple[tuple[str, str], ...] = (
+    ("' AND '1'='1", "' AND '1'='2"),
+    ("' OR '1'='1", "' OR '1'='2"),
+    ("1 AND 1=1", "1 AND 1=2"),
+)
 
 # Case-insensitive substrings that strongly indicate a SQL error from a
 # common RDBMS / driver. Kept as small set to avoid false positives.
@@ -148,6 +189,14 @@ class SqliDetector(Detector):
                 union = self._check_union(endpoint, param, baseline)
                 if union is not None:
                     findings.append(union)
+                    continue
+                blind = self._check_boolean(endpoint, param, baseline)
+                if blind is not None:
+                    findings.append(blind)
+                    continue
+                time_f = self._check_time_based(endpoint, param)
+                if time_f is not None:
+                    findings.append(time_f)
         return findings
 
     def _check_union(self, endpoint: Endpoint, param: str,
@@ -207,6 +256,126 @@ class SqliDetector(Detector):
             token = random.randint(10_000_000, 99_999_999)
             if str(token) not in baseline_body:
                 return token
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _similar(a: Response, b: Response, max_len_delta: int = 8) -> bool:
+        """True when two responses are indistinguishable (same status,
+        near-identical body size) — the FP-averse 'no change' test."""
+        return (
+            a.status_code == b.status_code
+            and abs(len(a.text) - len(b.text)) < max_len_delta
+        )
+
+    def _check_boolean(self, endpoint: Endpoint, param: str,
+                       baseline: Response) -> Finding | None:
+        """Boolean-blind SQLi via TRUE/FALSE predicate differential.
+
+        The baseline is re-fetched once as a stability guard: if the
+        endpoint body is unstable (captcha/timestamps), the parameter is
+        skipped — any length delta would be noise. Each (TRUE, FALSE)
+        predicate pair is then injected; a hit requires TRUE to look like
+        the baseline while FALSE clearly differs (status or body size),
+        i.e. the query result is being filtered by our predicate.
+        """
+        b2 = self.fetch(endpoint.url, raise_for_status=False)
+        if b2 is None or not self._similar(baseline, b2):
+            return None
+        for idx, (true_p, false_p) in enumerate(BOOLEAN_PAIRS):
+            true_resp = self.fetch(
+                self._with_param(endpoint.url, param, true_p),
+                raise_for_status=False,
+            )
+            false_resp = self.fetch(
+                self._with_param(endpoint.url, param, false_p),
+                raise_for_status=False,
+            )
+            if true_resp is None or false_resp is None:
+                continue
+            if self._similar(baseline, true_resp) and not self._similar(baseline, false_resp):
+                return self._finding(
+                    endpoint,
+                    param=param,
+                    confidence=0.75,
+                    evidence=(
+                        f"TRUE `{true_p}` -> HTTP {true_resp.status_code} "
+                        f"({len(true_resp.text)} bytes); FALSE `{false_p}` -> "
+                        f"HTTP {false_resp.status_code} ({len(false_resp.text)} "
+                        f"bytes); baseline {len(baseline.text)} bytes."
+                    ),
+                    description=(
+                        f"Parameter '{param}' responds differently to a TRUE "
+                        f"predicate (`{true_p}`) vs a FALSE predicate "
+                        f"(`{false_p}`) while the TRUE response matches the "
+                        f"baseline — boolean-blind SQL injection."
+                    ),
+                    raw={"probe": "BOOLEAN_BLIND", "pair": idx,
+                         "true_payload": true_p, "false_payload": false_p,
+                         "baseline_len": len(baseline.text),
+                         "true_len": len(true_resp.text),
+                         "false_len": len(false_resp.text),
+                         "true_status": true_resp.status_code,
+                         "false_status": false_resp.status_code},
+                )
+        return None
+
+    def _check_time_based(self, endpoint: Endpoint, param: str) -> Finding | None:
+        """Time-based blind SQLi via differential latency.
+
+        Measures a fast, non-sleeping control injection (``' OR 1=1--``)
+        on the parameter, then injects engine sleep functions behind each
+        syntax breaker. A probe is flagged only when BOTH hold:
+
+        1. The probe is at least ``settings.sqli_time_threshold`` seconds
+           slower than the control (kills server-load / network-jitter FPs).
+        2. A repeat of the identical probe URL is also slow (kills the
+           cold-cache first-hit FP — the first request to a fresh URL can
+           be slow for JIT/compile reasons unrelated to SQL).
+
+        Runs last in the scan: the only strategy that deliberately makes
+        the target wait (SLEEP_SECONDS per injectable hit).
+        """
+        threshold = float(getattr(self.settings, "sqli_time_threshold", 2.0))
+        control_url = self._with_param(endpoint.url, param, "' OR 1=1--")
+        control = self.fetch(control_url, raise_for_status=False)
+        if control is None:
+            return None
+        control_elapsed = control.elapsed
+        for breaker in UNION_BREAKERS:
+            for payload_tpl, engine in SLEEP_PROBES:
+                payload = payload_tpl.format(n=SLEEP_SECONDS)
+                probe_url = self._with_param(
+                    endpoint.url, param, f"{breaker} OR {payload}--"
+                )
+                probe = self.fetch(probe_url, raise_for_status=False)
+                if probe is None or probe.elapsed < control_elapsed + threshold:
+                    continue
+                # Confirmation: the identical URL must be slow again.
+                probe2 = self.fetch(probe_url, raise_for_status=False)
+                if probe2 is None or probe2.elapsed < control_elapsed + threshold:
+                    continue
+                return self._finding(
+                    endpoint,
+                    param=param,
+                    confidence=0.8,
+                    evidence=(
+                        f"`{breaker} OR {payload}--` took {probe2.elapsed:.2f}s "
+                        f"(control {control_elapsed:.2f}s, threshold "
+                        f"{threshold:.2f}s) on two consecutive requests."
+                    ),
+                    description=(
+                        f"Parameter '{param}' delayed the response by "
+                        f"{probe2.elapsed - control_elapsed:.2f}s when injected "
+                        f"with `{payload}` (engine: {engine}) — time-based "
+                        f"blind SQL injection."
+                    ),
+                    raw={"probe": "TIME_BASED", "engine": engine,
+                         "payload": f"{breaker} OR {payload}--",
+                         "elapsed": probe2.elapsed,
+                         "control_elapsed": control_elapsed,
+                         "threshold": threshold, "sleep_seconds": SLEEP_SECONDS},
+                )
+        return None
 
     # ------------------------------------------------------------------
     @staticmethod

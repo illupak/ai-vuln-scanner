@@ -86,6 +86,12 @@ class Settings:
     ])
     ffuf_path: str = "ffuf"
 
+    # Time-based blind SQLi: minimum seconds the injected sleep probe must
+    # take ABOVE a non-sleeping control injection on the same parameter
+    # before the parameter is flagged. Raise it for very noisy networks,
+    # lower it for fast local targets. Env: SQLI_TIME_THRESHOLD.
+    sqli_time_threshold: float = 2.0
+
     _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
     def __post_init__(self) -> None:
@@ -156,6 +162,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         ffuf_threads=int(_get(e, "FFUF_THREADS", "10")),
         max_detect_endpoints=int(_get(e, "MAX_DETECT_ENDPOINTS", "0")),
         ffuf_wildcard_filter=b("FFUF_WILDCARD_FILTER", True),
+        sqli_time_threshold=f("SQLI_TIME_THRESHOLD", 2.0),
     )
     # FFUF_WORDLISTS (comma-separated) overrides the bundled discovery set.
     raw_wls = e.get("FFUF_WORDLISTS")

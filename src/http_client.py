@@ -57,6 +57,10 @@ class Response:
     headers: dict[str, str]
     text: str
     content: bytes
+    # Total request round-trip time in seconds (0.0 when unknown — e.g.
+    # hand-built responses in tests). Used by timing-based detectors
+    # (time-based blind SQLi) for differential latency analysis.
+    elapsed: float = 0.0
 
     @staticmethod
     def from_requests(r: requests.Response, max_text_len: int = 512_000) -> "Response":
@@ -69,6 +73,7 @@ class Response:
             headers=dict(r.headers),
             text=text,
             content=r.content,
+            elapsed=r.elapsed.total_seconds(),
         )
 
     @property

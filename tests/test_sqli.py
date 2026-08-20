@@ -1,5 +1,7 @@
-"""Tests for the error-based SQLi detector against a local fixture server."""
+"""Tests for the SqliDetector (error/UNION/boolean/time) against a local
+fixture server."""
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, quote_plus, urlparse
 
@@ -8,6 +10,11 @@ import pytest
 from src.config import Settings
 from src.models import Endpoint
 from src.detectors.sqli import SqliDetector
+
+# URLs that already paid the cold-cache first-hit penalty (/time-cold).
+_slow_first_hits: set[str] = set()
+# Per-request counter for the dynamic-content endpoint (/blind-dynamic).
+_dyn_counter = 0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -71,6 +78,47 @@ class Handler(BaseHTTPRequestHandler):
             self._send(
                 "<html><body>FYI: this page always contains the word SQLSTATE somewhere</body></html>"
             )
+        elif parts.path == "/time":
+            # Time-based injectable: sleep only for MySQL SLEEP( payloads
+            # (the first engine in SLEEP_PROBES); everything else is fast.
+            if "SLEEP(" in q.upper():
+                time.sleep(0.4)
+            self._send("<html><body>row count: 1</body></html>")
+        elif parts.path == "/timeslow":
+            # Slow on EVERY request, including the control injection —
+            # the differential guard must refuse to flag. A tiny sleep is
+            # enough: the probe can never beat the control by the 0.1s
+            # threshold, no matter how slow the endpoint is.
+            time.sleep(0.06)
+            self._send("<html><body>row count: 1</body></html>")
+        elif parts.path == "/time-cold":
+            # First request for a given SLEEP( probe URL is slow (cold
+            # cache / JIT warm-up), repeats are fast — the confirmation
+            # guard must win.
+            if "SLEEP(" in q.upper() and self.path not in _slow_first_hits:
+                _slow_first_hits.add(self.path)
+                time.sleep(0.4)
+            self._send("<html><body>row count: 1</body></html>")
+        elif parts.path == "/blind":
+            # Boolean-blind injectable: FALSE predicates yield a clearly
+            # different (longer) body; TRUE and normal queries match.
+            if "'1'='2" in q or "1=2" in q:
+                self._send(
+                    "<html><body>no results found for the given criteria</body></html>"
+                )
+            else:
+                self._send("<html><body>row count: 1</body></html>")
+        elif parts.path == "/blind-dynamic":
+            # Every response grows by 20 bytes — the stability re-fetch
+            # must detect the drift and skip the parameter entirely.
+            global _dyn_counter
+            _dyn_counter += 1
+            self._send(
+                f"<html><body>row count: 1{'x' * (20 * _dyn_counter)}</body></html>"
+            )
+        elif parts.path == "/blind-same":
+            # TRUE and FALSE both return the identical body — not injectable.
+            self._send("<html><body>row count: 1</body></html>")
         else:
             self._send("<html><body>nothing</body></html>")
 
@@ -86,6 +134,14 @@ def url():
 @pytest.fixture
 def det():
     return SqliDetector(Settings(request_delay=0.0, http_verify_tls=False))
+
+
+@pytest.fixture
+def det_fast():
+    # Threshold lowered so a 0.4s fixture sleep is a clear signal.
+    return SqliDetector(
+        Settings(request_delay=0.0, http_verify_tls=False, sqli_time_threshold=0.1)
+    )
 
 
 def ep(url: str) -> Endpoint:
@@ -141,6 +197,56 @@ def test_union_encoded_reflection_is_not_flagged(url, det):
     # SPA router catch-alls reflect the payload percent-encoded with `+`
     # spaces (Juice Shop "Unexpected path"). unquote_plus must catch it.
     assert det.scan(ep(url + "/union-reflect-encoded?id=x")) == []
+
+
+def test_time_based_detected(url, det_fast):
+    findings = det_fast.scan(ep(url + "/time?id=1"))
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.category == "sqli"
+    assert f.param == "id"
+    assert f.confidence == 0.8
+    assert f.raw.get("probe") == "TIME_BASED"
+    assert f.raw.get("engine") == "mysql"
+    assert f.raw.get("sleep_seconds") == 5
+    # Differential: the sleep probe must beat the control by the threshold.
+    assert f.raw["elapsed"] >= f.raw["control_elapsed"] + 0.1
+
+
+def test_time_based_silent_when_control_is_slow(url, det_fast):
+    # /timeslow is slow on EVERY request, control included — the
+    # differential (probe slower than control by threshold) must refuse.
+    assert det_fast.scan(ep(url + "/timeslow?id=1")) == []
+
+
+def test_time_based_silent_on_cold_cache_first_hit(url, det_fast):
+    # /time-cold is slow only on the FIRST request per probe URL; the
+    # confirmation request is fast — the cold-cache FP guard must win.
+    assert det_fast.scan(ep(url + "/time-cold?id=1")) == []
+
+
+def test_boolean_blind_detected(url, det):
+    findings = det.scan(ep(url + "/blind?id=1"))
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.category == "sqli"
+    assert f.param == "id"
+    assert f.confidence == 0.75
+    assert f.raw.get("probe") == "BOOLEAN_BLIND"
+    assert f.raw.get("pair") == 0
+    assert f.raw["false_len"] > f.raw["baseline_len"]
+    assert f.raw["true_len"] == f.raw["baseline_len"]
+
+
+def test_boolean_blind_silent_on_dynamic_content(url, det):
+    # /blind-dynamic grows every response by 20 bytes — the stability
+    # re-fetch must detect the drift and skip the parameter entirely.
+    assert det.scan(ep(url + "/blind-dynamic?id=1")) == []
+
+
+def test_boolean_blind_silent_when_no_differential(url, det):
+    # /blind-same returns the identical body for TRUE and FALSE predicates.
+    assert det.scan(ep(url + "/blind-same?id=1")) == []
 
 
 def test_sql_error_in_signature():

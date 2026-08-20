@@ -1,4 +1,6 @@
 """Integration: crawler obeys Scope (out-of-scope links never fetched)."""
+from datetime import timedelta
+
 from src.crawler import Crawler, CrawlConfig
 from src.scope import Scope
 
@@ -24,6 +26,8 @@ class FakeResponse:
         self.status_code = 200
         self.headers = {"content-type": "text/html"}
         self.history = []
+        # Mirrors requests.Response: elapsed is a timedelta.
+        self.elapsed = timedelta(seconds=0)
 
     @property
     def text(self):

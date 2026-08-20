@@ -14,6 +14,7 @@ def test_defaults_without_env():
     assert s.ffuf_threads == 10
     assert s.max_detect_endpoints == 0
     assert s.ffuf_wildcard_filter is True
+    assert s.sqli_time_threshold == 2.0
 
 
 def test_reads_load_control_env():
@@ -30,6 +31,12 @@ def test_reads_load_control_env():
     assert s.ffuf_wildcard_filter is True
     assert load_settings({"FFUF_WILDCARD_FILTER": "0"}).ffuf_wildcard_filter is False
     assert load_settings({"FFUF_WILDCARD_FILTER": "false"}).ffuf_wildcard_filter is False
+
+
+def test_reads_sqli_time_threshold_env():
+    s = load_settings({"SQLI_TIME_THRESHOLD": "0.75"})
+    assert s.sqli_time_threshold == 0.75
+    assert load_settings({}).sqli_time_threshold == 2.0
 
 
 def test_reads_provider_and_keys():
