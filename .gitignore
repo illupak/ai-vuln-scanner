@@ -19,4 +19,4 @@ output/
 .DS_Store
 
 # Hermes plans
-.hermes/
+.hermes/.obsidian/
