@@ -18,6 +18,7 @@ from src.vuln_models import Finding
 # Category base scores on the CVSS-like 0-10 scale.
 CATEGORY_BASE: dict[str, float] = {
     "sqli": 9.0,   # direct data exfil / RCE potential
+    "nosqli": 8.0,  # NoSQL injection — auth bypass / data disclosure
     "ssrf": 7.5,   # internal network access + cloud-metadata risk
     "idor": 6.5,   # horizontal/vertical authz bypass
     "xxe": 7.5,    # file read / SSRF via XML

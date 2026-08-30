@@ -106,4 +106,6 @@ class TestDetectorBase:
             "anti_automation", "auth_broken", "data_exposure", "redirect",
             "bac", "component", "xxe", "input_validation", "deserialization",
             "obscurity", "observability", "stored_xss",
+            # Session 20 expansion.
+            "nosqli",
         }

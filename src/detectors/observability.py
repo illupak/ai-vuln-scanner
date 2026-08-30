@@ -106,6 +106,11 @@ class ObservabilityDetector(Detector):
                 "no-store on auth/sensitive endpoints, and suppress Server / "
                 "X-Powered-By banners in production."
             ),
+            raw={
+                "flags": flags,
+                "scope": "server",
+                "sig": "observability:" + "|".join(sorted(evidence)),
+            },
         )]
 
     def _fetch(self, endpoint: Endpoint):

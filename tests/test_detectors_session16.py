@@ -364,6 +364,8 @@ class TestRegistry:
             "anti_automation", "auth_broken", "data_exposure", "redirect",
             "bac", "component", "xxe", "input_validation", "deserialization",
             "obscurity", "observability", "stored_xss",
+            # Session 20 expansion.
+            "nosqli",
         }
         for cat in expected_new:
             assert cat in set(ALL_CATEGORIES), f"missing category {cat}"

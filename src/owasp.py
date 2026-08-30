@@ -66,6 +66,7 @@ OWASP_TOP10_2021: dict[str, tuple[str, str]] = {
 CATEGORY_TO_OWASP: dict[str, str] = {
     "xss": "A03",
     "sqli": "A03",
+    "nosqli": "A03",  # NoSQL injection — Injection family
     "idor": "A01",
     "ssrf": "A10",
     "misconfig": "A05",

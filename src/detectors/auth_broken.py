@@ -75,6 +75,9 @@ class AuthBrokenDetector(Detector):
             f = self._check_default_credentials(endpoint)
             if f:
                 findings.append(f)
+            f = self._check_login_sqli(endpoint)
+            if f:
+                findings.append(f)
         if _PROTECTED_PATH_RE.search(path):
             f = self._check_jwt_none(endpoint)
             if f:
@@ -148,6 +151,62 @@ class AuthBrokenDetector(Detector):
                         remediation=(
                             "Force password change on first login, block "
                             "well-known defaults, and require MFA."
+                        ),
+                    )
+        return None
+
+    def _check_login_sqli(self, endpoint: Endpoint) -> Finding | None:
+        """Probe the login endpoint for classic SQLi auth bypass.
+
+        Lesson from the S19 manual comparison (finding V-01): the manual
+        pentest logged in as admin with ``' OR 1=1--`` in the email field
+        because the tool never POSTed SQLi payloads to the login endpoint —
+        it only fuzzed GET query params. If the injected payload yields the
+        same authenticated response as a real credential, the login query
+        is injectable: an attacker needs no password at all.
+
+        Safe: only two payloads, only on login-shaped paths, no state
+        changes (a successful injection is itself the proof).
+        """
+        payloads = (
+            {"email": "' OR 1=1--", "password": "no-such-password"},
+            {"email": "admin' OR '1'='1", "password": "no-such-password"},
+        )
+        for body in payloads:
+            resp = self._post(endpoint, body)
+            if resp is None:
+                continue
+            if resp.status_code in (200, 201):
+                text = (resp.text or "").strip()
+                low = text.lower()
+                # Same acceptance signal the default-creds check uses: a
+                # token/user payload without an error marker. A bogus email
+                # returning 200 + token means the WHERE clause was bypassed.
+                if ("token" in low or "user" in low or "authentication" in low) \
+                        and "invalid" not in low and "error" not in low:
+                    return self._finding(
+                        endpoint,
+                        method="POST",
+                        category="sqli",
+                        owasp="A03",
+                        confidence=0.9,
+                        description=(
+                            "SQL injection in login: an injected email "
+                            f"({body['email']!r}) with a bogus password was "
+                            "accepted and returned an authenticated "
+                            "response. The login query concatenates user "
+                            "input into SQL without parameterization — "
+                            "full authentication bypass."
+                        ),
+                        evidence=(
+                            f"login status={resp.status_code} "
+                            f"payload={body['email']!r} body={text[:120]!r}"
+                        ),
+                        remediation=(
+                            "Use parameterized queries / prepared statements "
+                            "for the login lookup; never concatenate email "
+                            "into SQL. Apply allow-list validation to email "
+                            "input and rate-limit login attempts."
                         ),
                     )
         return None

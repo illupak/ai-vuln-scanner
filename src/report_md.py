@@ -163,6 +163,11 @@ def generate_markdown(findings: list[Finding], context: ReportContext | None = N
         out.append(f"## {i}. {f.name}")
         out.append("")
         out.append(f"- **URL:** `{_esc(f.url)}`")
+        eps = (f.raw or {}).get("affected_endpoints")
+        if isinstance(eps, list) and len(eps) > 1:
+            shown = ", ".join(f"`{_esc(u)}`" for u in eps[:8])
+            more = f" +{len(eps) - 8} more" if len(eps) > 8 else ""
+            out.append(f"- **Affected endpoints ({len(eps)}):** {shown}{more}")
         out.append(f"- **Method:** {_esc(f.method)}")
         if f.param:
             out.append(f"- **Parameter:** `{_esc(f.param)}`")

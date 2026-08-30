@@ -426,3 +426,75 @@ disable-flag, `_extract_api_paths` unit re template literals). Commit tag: T13 (
 
 ## Next / proposed tasks (from S7 backlog, still open)
 - Options/subcommands polish; colored/pretty CLI output
+## Status: S20 (manual-method lessons applied — aggregation + auth-surface probes) COMPLETE
+Trigger: user asked to "apply the good part of the manual method on the script and
+update it for more accurate results" after the S19 comparison (63 tool findings vs
+20 manual; 54/63 were per-endpoint triplicates; 14 manual-only findings were
+auth-flavored probes the tool never ran).
+
+### What S20 did
+**A. Server-level aggregation (`src/detection_engine.py`)** — the 54-triplicate fix.
+- New `_aggregate_server()`: findings marked `raw["scope"]=="server"` + `raw["sig"]`
+  are merged across endpoints into ONE finding carrying `raw["affected_endpoints"]`
+  and `raw["endpoint_count"]`; description gains "Server-level issue: affects N
+  endpoints (first: …)". Called at the end of `_dedupe`, so it applies to every path
+  (CLI, `run_detection`, `run_detection_from_file`).
+- Detectors now emit server-scope sigs: misconfig missing-headers
+  (`missing-security-headers:<sorted>`) + CORS (`cors-wildcard`), component
+  (`component:<sig>`), observability (`observability:<flags>`).
+
+**B. CORS wildcard reclassified A06 → A05 (`misconfig.py` / `component.py`).**
+- CORS wildcard/reflect check MOVED from ComponentDetector (A06 Vulnerable
+  Components — wrong) to MisconfigDetector (A05 Security Misconfiguration).
+- ComponentDetector now reports only outdated client libs (needs a version match
+  below the safe minimum — no more speculative component findings).
+
+**C. New auth-surface probes (the 14 manual-only findings' root causes).**
+- `auth_broken.py` `_check_login_sqli()` — POSTs `' OR 1=1--` / `admin' OR '1'='1`
+  to login endpoints; if the injected email returns 200 + token/user (same
+  acceptance signal as default-creds check), emits a sqli/A03 finding conf 0.9.
+  → catches manual V-01 (admin JWT via `' OR 1=1--`).
+- `bac.py` `_check_register_privesc()` — POSTs role=admin to register-shaped paths;
+  if the created user echoes role admin, emits bac/A01 finding conf 0.9.
+  → catches manual V-03 (id=24 admin via `"role":"admin"`).
+- NEW `src/detectors/nosqli.py` (category `nosqli`, A03, base sev 8.0):
+  - JSON-body probe: wraps id/orderId/key fields in `{"$ne": -1}` / `{"$where":
+    "1==1"}`, differential vs a cannot-exist baseline.
+  - Path-param probe: swaps the final URL segment for `1' || '1'=='1` on
+    lookup-shaped GET endpoints (Juice Shop `/rest/track-order/:id` builds
+    `$where` from the raw segment — manual V-07). Differential: injected body
+    bytes > baseline bytes → finding conf 0.8.
+- Registered in `src/detectors/__init__.py` (import triggers @register), base
+  ALL_CATEGORIES, severity CATEGORY_BASE, owasp CATEGORY_TO_OWASP.
+
+**D. Report rendering (`report_md.py`)** — per-finding detail now prints
+"Affected endpoints (N): …" when `raw.affected_endpoints` has >1 entry (first 8
++ "+N more").
+
+### Live validation on Juice Shop v20.1.1 (127.0.0.1:3000, same gentle settings as S19)
+- Full scan (crawl+ffuf+detect, delay 30 / threads 2 / max-endpoints 60):
+  **12 findings from 14 endpoints** vs S19's **63 findings from 18 endpoints**
+  — the triplicate noise is gone; misconfig is now ONE finding covering all 14
+  endpoints (was ~18), observability collapsed to 2.
+- Auth-surface scan (manual-endpoints: login, /api/Users, track-order) — all three
+  new probes fired with REAL evidence:
+  - `[sqli] conf=0.9 POST /rest/user/login` — `' OR 1=1--` → admin JWT (V-01 ✓)
+  - `[bac] conf=0.9 POST /api/Users` — role=admin → 201 created admin (V-03 ✓)
+  - `[nosqli] conf=0.8 GET /rest/track-order/5267-...` — `1' || '1'=='1` dumped all
+    orders, body 920 bytes vs 52 baseline (V-07 ✓)
+- SQLi UNION on `/rest/products/search?q=` still detected (V-02 ✓); bac still finds
+  /api-docs + admin application-version/config (V-17/18/19 ✓).
+
+### Tests
+440/440 green (+2 net: 15 new session20 tests; engine/session16/base updated).
+New `tests/test_detectors_session20.py`: aggregation merge/distinct-sig/endpoint-
+scoped passthrough/highest-confidence, login-SQLi positive+negative, privesc
+positive+negative, NoSQLi body + path-param positive/negative, CORS→misconfig
+positive + "component must NOT report CORS".
+
+### Artifacts
+- Live scans: /tmp/juice-s20 (full), /tmp/juice-s20d (auth-surface).
+- Prior S19 comparison: /tmp/juice-pentest/comparison.md.
+
+## Next / proposed tasks (from S7 backlog, still open)
+- Options/subcommands polish; colored/pretty CLI output

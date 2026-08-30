@@ -68,6 +68,13 @@ _OPEN_BODY_HINTS = re.compile(
 )
 _OPEN_STATUSES = (200, 201)
 
+# Registration / user-create shaped paths — probed for role escalation.
+_REGISTER_PATH_RE = re.compile(
+    r"/(?:api/(?:users|v1/users|user/register)|rest/user/register"
+    r"|register|signup|users/register)",
+    re.IGNORECASE,
+)
+
 
 def _origin(url: str) -> str:
     p = urlparse(url)
@@ -97,6 +104,11 @@ class BACDetector(Detector):
         b = self._check_path_override(endpoint)
         if b:
             findings.append(b)
+
+        # 4) Registration privilege escalation (manual V-03) ---------------
+        r = self._check_register_privesc(endpoint)
+        if r:
+            findings.append(r)
 
         return findings
 
@@ -229,6 +241,65 @@ class BACDetector(Detector):
                          f"plain_bytes={len(plain_body)} "
                          f"override_bytes={len(body)}",
             )
+        return None
+
+    def _check_register_privesc(self, endpoint: Endpoint) -> Finding | None:
+        """Probe registration endpoints for client-supplied role escalation.
+
+        Lesson from the S19 manual comparison (finding V-03): the manual
+        pentest registered a user with ``"role":"admin"`` in the POST body
+        and the server accepted it — an instant privilege escalation that
+        the tool missed because it never POSTed a crafted role field.
+
+        Only fires on register/user-create shaped paths, and the body is a
+        throwaway account (no existing data is touched).
+        """
+        path = (urlparse(endpoint.url).path or "")
+        if not _REGISTER_PATH_RE.search(path):
+            return None
+        import secrets as _secrets
+        email = f"privesc-{_secrets.token_hex(4)}@example.invalid"
+        body = {
+            "email": email,
+            "password": "S3cure!Passw0rd-123",
+            "passwordRepeat": "S3cure!Passw0rd-123",
+            "role": "admin",
+        }
+        try:
+            resp = self.post(endpoint.url, json_body=body,
+                             raise_for_status=False)
+        except Exception:
+            return None
+        if resp is None:
+            return None
+        if resp.status_code in (200, 201, 202):
+            text = (resp.text or "").strip()
+            low = text.lower()
+            # The server echoes the created object; admin role accepted?
+            if ('"role"' in low and "admin" in low) or \
+                    ("role" in low and "admin" in low and "error" not in low):
+                return self._finding(
+                    endpoint,
+                    method="POST",
+                    confidence=0.9,
+                    description=(
+                        "Registration accepts a client-supplied 'role' "
+                        "field and honored role=admin for a newly created "
+                        "account. An attacker registers as an administrator "
+                        "in one request — full privilege escalation with no "
+                        "prior access."
+                    ),
+                    evidence=(
+                        f"register status={resp.status_code} "
+                        f"role=admin body={text[:160]!r}"
+                    ),
+                    remediation=(
+                        "Never trust the client for authorization. Assign "
+                        "roles server-side from verified identity; strip "
+                        "unexpected fields from request bodies (allow-list "
+                        "deserialization)."
+                    ),
+                )
         return None
 
     def _finding_from_url(self, url: str, method: str, confidence: float,

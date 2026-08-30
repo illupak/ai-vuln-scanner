@@ -129,12 +129,6 @@ class ComponentDetector(Detector):
                 )
                 method_evidence.append(f"PUT={put.status_code}")
 
-        # --- CORS wildcard -------------------------------------------------
-        cors_evidence = self._check_cors(endpoint)
-        if cors_evidence:
-            method_findings.append(cors_evidence[0])
-            method_evidence.append(cors_evidence[1])
-
         # --- Outdated client libraries ------------------------------------
         body = resp.text or ""
         libs = self._extract_libs(body)
@@ -154,6 +148,10 @@ class ComponentDetector(Detector):
         parts = method_findings + old_findings
         evidence = " | ".join(method_evidence + old_evidence)[:400]
         confidence = 0.8 if any("TRACE" in f or "CORS" in f for f in parts) else 0.6
+        # Server-level signature: identical findings on other endpoints are
+        # merged by the engine (S20). Methods are server-wide; lib sets are
+        # per page-shell but the same shell is served on many routes.
+        sig = "|".join(sorted(method_evidence + old_evidence))
         return [self._finding(
             endpoint,
             confidence=confidence,
@@ -166,25 +164,11 @@ class ComponentDetector(Detector):
                 "an explicit origin allowlist, and upgrade client libraries "
                 "to versions without known CVEs."
             ),
+            raw={"scope": "server", "sig": f"component:{sig}"},
         )]
 
     def _check_cors(self, endpoint: Endpoint) -> tuple[str, str] | None:
-        try:
-            resp = self.fetch(endpoint.url,
-                        raise_for_status=False, allow_redirects=False,
-                        headers={"Origin": "https://evil.example.invalid"})
-        except Exception:
-            return None
-        if resp is None:
-            return None
-        aco = resp.headers.get("Access-Control-Allow-Origin", "") or \
-              resp.headers.get("access-control-allow-origin", "")
-        if aco == "*":
-            if resp.headers.get("Access-Control-Allow-Credentials", "").lower() == "true":
-                return ("CORS allows wildcard origin with credentials.", "ACAO=* ACAC=true")
-            return ("CORS allows wildcard origin '*' (no allowlist).", "ACAO=*")
-        if aco == "https://evil.example.invalid":
-            return ("CORS reflects arbitrary Origin header.", f"ACAO={aco[:40]}")
+        """CORS checks moved to MisconfigDetector (A05) in S20."""
         return None
 
     def _extract_libs(self, body: str) -> list[tuple[str, str]]:

@@ -58,25 +58,68 @@ class MisconfigDetector(Detector):
             reasons.append(
                 "Strict-Transport-Security: prevents HTTP downgrade"
             )
-        if not missing:
-            return []
-        return [self._finding(
-            endpoint,
-            confidence=0.7,
-            evidence=(
-                f"Missing headers: {', '.join(missing)} | "
-                f"Response headers: {self._header_summary(headers)}"
-            ),
-            description=(
-                "The endpoint omits one or more standard security headers: "
-                + "; ".join(reasons) + "."
-            ),
-            remediation=(
-                "Configure the server to send the missing headers on every "
-                "response (CSP restrictive first, then loosen as needed)."
-            ),
-            raw={"missing_headers": missing},
-        )]
+        findings: list[Finding] = []
+        if missing:
+            findings.append(self._finding(
+                endpoint,
+                confidence=0.7,
+                evidence=(
+                    f"Missing headers: {', '.join(missing)} | "
+                    f"Response headers: {self._header_summary(headers)}"
+                ),
+                description=(
+                    "The endpoint omits one or more standard security headers: "
+                    + "; ".join(reasons) + "."
+                ),
+                remediation=(
+                    "Configure the server to send the missing headers on every "
+                    "response (CSP restrictive first, then loosen as needed)."
+                ),
+                raw={
+                    "missing_headers": missing,
+                    "scope": "server",
+                    "sig": "missing-security-headers:" + ",".join(sorted(missing)),
+                },
+            ))
+        cors = self._check_cors(endpoint)
+        if cors:
+            findings.append(self._finding(
+                endpoint,
+                confidence=0.8,
+                evidence=cors[1],
+                description=cors[0],
+                remediation=(
+                    "Restrict CORS to an explicit allowlist of trusted origins; "
+                    "never combine Access-Control-Allow-Origin: * with "
+                    "Allow-Credentials."
+                ),
+                raw={"scope": "server", "sig": "cors-wildcard"},
+            ))
+        return findings
+
+    def _check_cors(self, endpoint: Endpoint) -> tuple[str, str] | None:
+        """Issue a request with a hostile Origin and see what CORS allows."""
+        try:
+            resp = self.fetch(endpoint.url,
+                        raise_for_status=False, allow_redirects=False,
+                        headers={"Origin": "https://evil.example.invalid"})
+        except Exception:
+            return None
+        if resp is None:
+            return None
+        aco = resp.headers.get("Access-Control-Allow-Origin", "") or \
+              resp.headers.get("access-control-allow-origin", "")
+        if aco == "*":
+            if resp.headers.get("Access-Control-Allow-Credentials", "").lower() == "true":
+                return ("CORS allows wildcard origin with credentials "
+                        "(ACAO=* + ACAC=true): any site can read responses "
+                        "and act on the user's session.", "ACAO=* ACAC=true")
+            return ("CORS allows wildcard origin '*' (no allowlist): any "
+                    "site can read this resource's responses.", "ACAO=*")
+        if aco == "https://evil.example.invalid":
+            return ("CORS reflects arbitrary Origin header: any site can "
+                    "read this resource's responses.", f"ACAO={aco[:40]}")
+        return None
 
     @staticmethod
     def _header_summary(headers: dict[str, str], limit: int = 8) -> str:

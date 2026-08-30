@@ -30,6 +30,7 @@ from src.detectors import deserialization  # noqa: E402,F401
 from src.detectors import obscurity  # noqa: E402,F401
 from src.detectors import observability  # noqa: E402,F401
 from src.detectors import stored_xss  # noqa: E402,F401
+from src.detectors import nosqli  # noqa: E402,F401
 
 __all__ = [
     "Detector",
@@ -59,4 +60,5 @@ __all__ = [
     "obscurity",
     "observability",
     "stored_xss",
+    "nosqli",
 ]

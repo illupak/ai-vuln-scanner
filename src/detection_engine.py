@@ -80,7 +80,40 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
         existing = by_key.get(key)
         if existing is None or f.confidence > existing.confidence:
             by_key[key] = f
-    return list(by_key.values())
+    return _aggregate_server(list(by_key.values()))
+
+
+def _aggregate_server(findings: list[Finding]) -> list[Finding]:
+    """Merge server-level findings that fired identically on many endpoints.
+
+    A missing security header (or a CORS wildcard, or a Server banner) is
+    ONE issue at the server level, not N issues. Detectors mark such
+    findings with ``raw["scope"] == "server"`` and a stable ``raw["sig"]``;
+    we collapse every finding sharing (category, sig) into a single one that
+    carries the full affected-endpoint list. This is the manual-pentest
+    lesson from the S19 comparison: 54 of 63 tool findings were the same
+    three server-level issues repeated per endpoint.
+    """
+    groups: dict[tuple, list[Finding]] = {}
+    standalone: list[Finding] = []
+    for f in findings:
+        if f.raw.get("scope") == "server" and f.raw.get("sig"):
+            groups.setdefault((f.category, f.raw["sig"]), []).append(f)
+        else:
+            standalone.append(f)
+    merged: list[Finding] = []
+    for (cat, sig), group in groups.items():
+        rep = max(group, key=lambda f: f.confidence)
+        urls = sorted({f.url for f in group})
+        rep.raw["affected_endpoints"] = urls
+        rep.raw["endpoint_count"] = len(urls)
+        if len(urls) > 1:
+            rep.description += (
+                f" Server-level issue: affects {len(urls)} endpoints"
+                f" (first: {urls[0]})."
+            )
+        merged.append(rep)
+    return standalone + merged
 
 
 def run_detection_from_file(
