@@ -62,7 +62,7 @@ etc.) — **only scan systems you are authorized to test**.
 │          │                                                         ▼
 │          │   ┌─────────────────────────────────────┐   ┌──────────────────────┐
 │          │   │  STAGE 2: DETECT                     │   │  findings.json        │
-│          │   │  • 21 rule-based detectors, one per  │──▶│  raw findings with    │
+│          │   │  • 22 rule-based detectors, one per  │──▶│  raw findings with    │
 │          │   │    category (registry contract)      │   │  evidence + severity  │
 │          │   │  • passive analysis per endpoint     │   │                      │
 │          │   │  • read-only active probes (SQLi     │   │                      │
@@ -88,6 +88,112 @@ The pipeline runs as `scan` (default: all stages). Each stage can be run alone w
 
 ---
 
+## Agentic mode (`agent`) — an autonomous pentesting agent
+
+`scan` is a fixed pipeline: one pass, no feedback. `agent` wraps the same engine in a
+**plan → act → observe** loop: a planner decides the next best action from the current
+state, a tool registry executes it, new evidence feeds back into the state, and the loop
+repeats until coverage converges or the iteration budget is exhausted.
+
+```
+┌────────────────────────────────────────────────────────────────────┐
+│                        AGENT LOOP (src/agent/)                     │
+│                                                                    │
+│   ┌──────────┐     next action      ┌───────────────────────────┐  │
+│   │ PLANNER  │─────────────────────▶│  TOOL REGISTRY            │  │
+│   │ (brain)  │                      │  • detect (23 detectors)  │  │
+│   │ • LLM    │                      │  • add_endpoints (routes) │  │
+│   │   (auto) │◀────── state ────────│  • verify (evidence gate) │  │
+│   │ • heuris-│                      │  • report                 │  │
+│   │   tic    │                      └────────────┬──────────────┘  │
+│   │   rules  │                                   │ results        │
+│   └──────────┘                                   ▼                │
+│         ▲                           ┌───────────────────────────┐  │
+│         │        state summary     │  AGENT STATE (memory)      │  │
+│         └──────────────────────────│  endpoints + findings +    │  │
+│                                    │  probe history + budget    │  │
+│                                    └───────────────────────────┘  │
+│                                                                    │
+│   stop when: planner says stop, coverage converged (no new        │
+│   findings), or --max-iterations exhausted.                        │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+**The four components (this is the agent, not a script):**
+
+1. **Planner (brain)** — `src/agent/planner.py`. Two interchangeable brains:
+   - `heuristic` — deterministic methodology rules encoding the S19/S20 lessons:
+     recon sweep first → evidence gate → auth-surface deepening → surface expansion
+     when auth routes are missing (the SPA `/rest/*` lesson) → stop on convergence.
+   - `llm` — the configured AI provider gets the state summary + tool schema and
+     returns a JSON action. Any failure (no key, bad JSON, invalid action) falls
+     back to the heuristic planner — the loop never crashes because of the model.
+2. **Tool registry (hands)** — `src/agent/tools.py`. Four tools: `detect` (run any
+   detector subset over any endpoint subset), `add_endpoints` (inject routes the
+   crawler can't see), `verify` (the evidence gate), `report`.
+3. **Agent state (memory)** — `src/agent/state.py`. Endpoints, deduplicated findings
+   (highest confidence wins across iterations), probe history, per-surface
+   bookkeeping (`swept_urls`, `auth_probed_urls`).
+4. **Evidence gate (guardrail)** — every finding is *replayed* by its originating
+   detector before it is reported. Reproduced findings are marked `verified`;
+   non-reproduced ones are flagged as unverified candidates — never silently
+   dropped, never reported as fact.
+
+**Why the loop matters** (what a static pipeline misses): a single sweep only sees the
+surface the crawler found. The agent *notices* when no auth/account surface exists,
+expands the endpoint set with common hidden API routes, re-sweeps them, finds the
+injection/access-control bugs that live there (SQLi login bypass, weak password
+policy, NoSQLi path params, role privilege escalation), verifies each one by replay,
+and only then writes the report.
+
+```bash
+# Autonomous run: plan -> probe -> verify -> report
+python3 -m src.cli agent http://target/ --planner heuristic
+
+# LLM-driven planning (falls back to heuristic automatically on any error)
+python3 -m src.cli agent http://target/ --planner llm
+
+# SPA targets: the agent adds hidden routes itself, or you can seed them
+python3 -m src.cli agent http://target/ --manual-endpoints /rest/user/login \
+    --manual-endpoints /api/users --max-iterations 6
+```
+
+Every run writes **`agent_trace.json`** — the full decision trail: each action, its
+reasoning, and its outcome, plus the final state. It is the audit artifact that makes
+the agent's behaviour explainable and demoable:
+
+```json
+{
+  "schema_version": "1.0",
+  "target": "http://127.0.0.1:3000",
+  "finished_at": "...",
+  "state": {
+    "probe_history": [
+      {"iteration": 1, "action": "detect", "reasoning": "recon sweep: ...",
+       "result": "detected 12 candidate finding(s) ...", "new_findings": 12},
+      {"iteration": 2, "action": "add_endpoints",
+       "reasoning": "no auth/account surface discovered; adding common hidden API routes ..."},
+      {"iteration": 3, "action": "detect", ...},
+      {"iteration": 4, "action": "verify",
+       "reasoning": "evidence gate: replay ... (verify-before-report rule)", ...},
+      {"iteration": 5, "action": "stop",
+       "reasoning": "coverage converged: ..."}
+    ],
+    "findings": [ ... ]
+  }
+}
+```
+
+```bash
+python3 -m pytest -q          # 460 tests
+python3 -m src.cli --version
+```
+
+The scanner runs fine without ffuf (link crawling still works) and without any AI key
+(detection is fully rule-based; AI only reviews findings).
+
+---
+
 ## Installation
 
 ```bash
@@ -102,7 +208,7 @@ pip install -r requirements.txt
 #   macOS: brew install ffuf            or: https://github.com/ffuf/ffuf/releases
 
 # Verify the install
-python3 -m pytest -q          # 425 tests
+python3 -m pytest -q          # 460 tests
 python3 -m src.cli --version
 ```
 
@@ -192,6 +298,23 @@ Same scoping, ffuf, auth, and cache options as `scan`; writes `endpoints.json`.
 ```
 python3 -m src.cli report findings.json [--target URL] [--output-dir DIR] [--no-pdf] [--no-ai]
 ```
+
+### `agent` — autonomous agentic scan (plan → probe → verify → report)
+
+```
+python3 -m src.cli agent URL [--planner auto|heuristic|llm] [--max-iterations N]
+    [--manual-endpoints ROUTE ...] [--use-ffuf] [--wordlist FILE]
+    [--ffuf-delay MS] [--ffuf-threads N] [--max-endpoints N]
+    [--scope-allow HOST] [--scope-deny REGEX] [--scope-paths PREFIX]
+    [--cookie C] [--bearer B] [--auth-header H] [--ask]
+    [--no-verify] [--no-ai] [--no-pdf] [--no-cache] [--cache-dir DIR]
+```
+
+Same scoping, ffuf, auth, and cache options as `scan`, plus agent-specific ones:
+`--planner` (LLM-driven, deterministic rules, or auto), `--max-iterations` (loop
+budget), `--manual-endpoints` (seed routes the crawler can't see), and
+`--no-verify` (skip the evidence gate). Writes `endpoints.json`, `findings.json`,
+`report.md`/`report.pdf`, and **`agent_trace.json`** (the full decision trail).
 
 ---
 

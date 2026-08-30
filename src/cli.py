@@ -250,6 +250,110 @@ def _build_parser() -> argparse.ArgumentParser:
              "'X-Api-Key: 1234'. Also: AUTH_HEADER env.",
     )
 
+    agent = sub.add_parser(
+        "agent",
+        help="autonomous agentic scan: plan -> probe -> verify -> report loop",
+    )
+    agent.add_argument("url", help="target URL")
+    agent.add_argument(
+        "--planner", choices=["auto", "heuristic", "llm"], default="auto",
+        help="planning brain: 'llm' uses the configured AI provider, "
+             "'heuristic' uses deterministic methodology rules, 'auto' "
+             "uses LLM when a provider is configured else heuristic "
+             "(default: auto)",
+    )
+    agent.add_argument(
+        "--max-iterations", type=int, default=5,
+        help="hard cap on plan->act iterations (default: 5)",
+    )
+    agent.add_argument(
+        "--no-verify", action="store_true",
+        help="skip the evidence gate (every finding is replayed before report)",
+    )
+    agent.add_argument(
+        "--output-dir", default=None,
+        help="where to write artefacts (default: ~/.ai-vuln-scan/scan-<timestamp>)",
+    )
+    agent.add_argument(
+        "--manual-endpoints", action="append", default=[],
+        help="additional routes to probe (repeatable); use for SPA/React API "
+             "surfaces invisible to crawling, e.g. /rest/user/login",
+    )
+    agent.add_argument(
+        "--use-ffuf", action="store_true",
+        help="also run ffuf content discovery in recon",
+    )
+    agent.add_argument(
+        "--wordlist", default=None,
+        help="ffuf wordlist path or bundled name (common.txt, api.txt, "
+             "seclists/raft-medium-directories.txt); defaults to the "
+             "SecLists discovery set (dirs + files + api)",
+    )
+    agent.add_argument(
+        "--ffuf-delay", type=int, default=None,
+        help="ffuf politeness delay in ms between requests (-p)",
+    )
+    agent.add_argument(
+        "--ffuf-threads", type=int, default=None,
+        help="ffuf concurrency/threads (-t)",
+    )
+    agent.add_argument(
+        "--max-endpoints", type=int, default=None,
+        help="cap on endpoints carried into detection (0 = unlimited)",
+    )
+    agent.add_argument(
+        "--no-wildcard-filter", action="store_true",
+        help="disable SPA/catch-all suppression (see `scan --help`)",
+    )
+    agent.add_argument(
+        "--scope-allow", action="append", default=[],
+        help="additional allowed host (repeatable); subdomains of it match",
+    )
+    agent.add_argument(
+        "--scope-deny", action="append", default=[],
+        help="regex of URLs to skip (repeatable), e.g. 'logout|\\\\.pdf$'",
+    )
+    agent.add_argument(
+        "--scope-paths", action="append", default=[],
+        help="path prefix to allow (repeatable); other paths are skipped",
+    )
+    agent.add_argument(
+        "--cookie", default=None,
+        help="raw Cookie header value for authenticated scans, e.g. "
+             "'session=abc123; theme=dark'. Also: AUTH_COOKIE env.",
+    )
+    agent.add_argument(
+        "--bearer", default=None,
+        help="bearer token for authenticated scans -> "
+             "'Authorization: Bearer ***'. Also: AUTH_BEARER env.",
+    )
+    agent.add_argument(
+        "--auth-header", default=None,
+        help="arbitrary request header for authenticated scans, e.g. "
+             "'X-Api-Key: *** Also: AUTH_HEADER env.",
+    )
+    agent.add_argument(
+        "--ask", action="store_true",
+        help="prompt to confirm authorization before scanning "
+             "(default: auto-confirmed / yes)",
+    )
+    agent.add_argument(
+        "--no-ai", action="store_true",
+        help="skip the AI false-positive reducer on findings",
+    )
+    agent.add_argument(
+        "--no-pdf", action="store_true",
+        help="skip PDF generation (Markdown report only)",
+    )
+    agent.add_argument(
+        "--no-cache", action="store_true",
+        help="do not read/write the scan cache",
+    )
+    agent.add_argument(
+        "--cache-dir", default=None,
+        help="override the cache root (default: ~/.ai-vuln-scan/cache)",
+    )
+
     return p
 
 
@@ -458,6 +562,76 @@ def _run_crawl(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_agent(args: argparse.Namespace) -> int:
+    """Run the autonomous agentic scan (planner loop + evidence gate)."""
+    from src.agent.loop import run_agentic_scan
+
+    settings = load_settings()
+    if getattr(args, "log_level", None):
+        settings.log_level = args.log_level
+    if getattr(args, "log_file", None):
+        settings.log_file = args.log_file
+    if getattr(args, "audit_log", None):
+        settings.audit_log = args.audit_log
+    if getattr(args, "json_logs", False):
+        settings.log_json = True
+    _apply_auth_args(settings, args)
+    _configure_logging(settings, args.verbose)
+    target = parse_and_normalize(args.url)
+
+    if _wants_confirm(args) and not confirm_authorization(target):
+        print("\n[ABORT] Authorization not confirmed. Exiting.", file=sys.stderr)
+        return 1
+
+    print(f"[+] target       : {target}")
+    print(f"[+] planner      : {args.planner} (max {args.max_iterations} iterations)")
+
+    # Resolve an AI provider for the LLM planner. ``auto`` degrades to the
+    # heuristic planner when no provider is configured; an explicit ``llm``
+    # request without one is an error.
+    provider = None
+    if args.planner in ("auto", "llm"):
+        try:
+            from src.ai_providers.registry import get_provider
+
+            provider = get_provider(settings)
+            if provider is not None:
+                print(f"[+] llm          : {provider.name}")
+        except Exception as exc:  # noqa: BLE001 - degrade to heuristic
+            if args.planner == "llm":
+                print(f"[error] LLM planner requested but no usable provider: {exc}",
+                      file=sys.stderr)
+                return 1
+            print(f"[!] no AI provider ({exc}) — falling back to heuristic planner",
+                  file=sys.stderr)
+            provider = None
+
+    result = run_agentic_scan(
+        target,
+        settings,
+        args.output_dir,
+        max_iterations=args.max_iterations,
+        planner_name=args.planner,
+        provider=provider,
+        manual_endpoints=args.manual_endpoints or [],
+        use_ffuf=args.use_ffuf,
+        wordlist=args.wordlist,
+        ffuf_delay=args.ffuf_delay,
+        ffuf_threads=args.ffuf_threads,
+        max_endpoints=args.max_endpoints or 0,
+        use_cache=not args.no_cache,
+        cache_dir=args.cache_dir,
+        write_pdf=not args.no_pdf,
+        run_analyzer=not args.no_ai,
+        scope_allow=args.scope_allow,
+        scope_deny=args.scope_deny,
+        scope_paths=args.scope_paths,
+        ask=args.ask,
+    )
+    print(result.summary())
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -469,6 +643,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_report(args)
         if args.command == "crawl":
             return _run_crawl(args)
+        if args.command == "agent":
+            return _run_agent(args)
     except ConfigError as exc:
         print(f"[config] {exc}", file=sys.stderr)
         return 2

@@ -496,5 +496,76 @@ positive + "component must NOT report CORS".
 - Live scans: /tmp/juice-s20 (full), /tmp/juice-s20d (auth-surface).
 - Prior S19 comparison: /tmp/juice-pentest/comparison.md.
 
+---
+
+## S21 — the agentic loop (`src/agent/`) — 2026-08-30
+
+Goal (resume project): turn the linear pipeline into an AUTONOMOUS pentesting
+agent — plan → act → observe loop with an LLM-pluggable planner, a tool registry,
+per-run state, and an evidence gate.
+
+### What was built
+- New package `src/agent/`: `state.py` (AgentState: endpoints, deduped findings,
+  probe history, per-surface bookkeeping), `tools.py` (ToolRegistry: detect,
+  add_endpoints, verify, report), `planner.py` (HeuristicPlanner — deterministic
+  methodology rules; LLMPlanner — AIProvider-backed with tolerant JSON parsing and
+  heuristic fallback on ANY failure; build_planner factory), `loop.py`
+  (run_agentic_scan: crawl → loop → report; writes agent_trace.json).
+- CLI subcommand `agent` (planner auto|heuristic|llm, max-iterations,
+  manual-endpoints, no-verify, plus all scan-level flags).
+- README: full agent-mode section (architecture diagram, components, trace example).
+
+### Heuristic planner rule order (the encoded methodology)
+1. recon sweep (all detectors, unprobed endpoints)
+2. evidence gate (replay unverified findings) — verify-before-report rule
+3. auth-surface deepening (re-probe auth endpoints with auth-focused categories
+   after a clean sweep) — S20 lesson
+4. surface expansion (add common hidden API routes when NO auth surface was
+   discovered) — SPA /rest/* lesson
+5. stop on convergence (all swept + verified + deepened, or budget exhausted)
+
+### Bugs found & fixed during test-driven development
+- Evidence gate spun forever on findings that never reproduce → added
+  `raw["verified_checked"]` semantics: the gate flags non-reproduced findings as
+  unverified candidates and the loop moves on (never silently dropped).
+- Verify replayed by CATEGORY, but detectors can emit findings under another
+  category (AuthBrokenDetector's login-SQLi is categorized `sqli`) → replay by
+  originating detector (class-name index), category fallback.
+- `_parse_json_strict` in ai_analyzer is a provider CALL, not a parser → planner
+  got its own tolerant JSON parser (code fences, prose-wrapped, {} extraction).
+
+### Tests
+460/460 green (+20): `tests/test_agent_session21.py` — tolerant JSON parsing,
+all 5 heuristic rules, LLM parse/validate/fallback (fake provider, bad JSON,
+provider error, unknown-URL rejection), state dedup (highest confidence wins),
+detect/add_endpoints/verify tools (live vulnerable fixture: SQLi login +
+weak-password register + NoSQLi path-param — paths mirror the /rest/* surface so
+detector path regexes engage), full e2e heuristic loop (sweep → verify → stop in
+3 iterations, trace + report artifacts), LLM-planner e2e, CLI subcommand e2e.
+
+### Live validation — Juice Shop v20.1.1 (127.0.0.1:3000), 2026-08-30
+`agent http://127.0.0.1:3000 --planner heuristic --max-iterations 7 --no-pdf
+--no-cache` — FULL autonomous arc, CLI_RC=0, artifacts in /tmp/juice-s21b/:
+- iter 1 sweep: 12 findings from 14 crawled endpoints (incl. sqli UNION on
+  /rest/products/search?q=, bac api-docs, data_exposure /rest/admin...)
+- iter 2 evidence gate: 10/12 reproduced
+- iter 3 SURFACE EXPANSION: "no login/register surface discovered; adding
+  common hidden API routes" -> +11 manual endpoints (/rest/user/login,
+  /rest/user/register, /rest/track-order/1, ...)
+- iter 4 sweep of new surface: 14 NEW findings — V-01 login SQLi bypass
+  (sqli /rest/user/login), weak-auth (auth_broken /rest/user/login), V-07
+  NoSQLi path-param (nosqli /rest/track-order/1), V-03 privesc (bac
+  /api/users), anti_automation, data_exposure...
+- iter 5 evidence gate: 14/14 reproduced; iter 6 stop (converged)
+- FINAL: 26 findings (24 verified, 2 flagged unverified: /ftp + /metrics
+  sensitive — PathDetector sweep-only), 25 endpoints, agent_trace.json
+  written. The S20 manual-pentest arc is now fully AUTONOMOUS.
+
+### Notes / quirks
+- The NoSQLi path-param probe percent-encodes its payload in the URL — fixtures
+  must unquote paths before matching.
+- auth_broken's login-SQLi finding is categorized `sqli` (A03) by design (V-01
+  lesson: report it as SQL injection, not broken auth).
+
 ## Next / proposed tasks (from S7 backlog, still open)
 - Options/subcommands polish; colored/pretty CLI output
